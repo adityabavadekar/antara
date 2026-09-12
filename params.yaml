@@ -1,0 +1,140 @@
+data:
+  sensors: [goes19, himawari9, insat3ds]
+  ingest_order: [goes19, himawari9, insat3ds]
+  windows:
+    - name: premonsoon_convection_n_india
+      start: 2026-04-18
+      end: 2026-04-23
+      regime: convective
+    - name: severe_convection_e_india
+      start: 2026-05-12
+      end: 2026-05-17
+      regime: convective
+    - name: cyclone_ditwah_bob
+      start: 2025-11-26
+      end: 2025-12-04
+      regime: cyclone
+
+  bands:
+    goes19: C13
+    himawari9: B13
+    insat3ds: TIR1
+
+  cadence_min:
+    goes19: 10
+    himawari9: 10
+    insat3ds: 30
+
+  cadence_tolerance_min:
+    goes19: 2.5
+    himawari9: 1.0
+    insat3ds: 3.0
+
+ingest:
+  store_dtype: float16
+  min_free_gb: 2.0
+  max_stored_gb: 1.5
+  batch_size: 8
+  list_workers: 12
+  fetch_ahead: 2
+  segment_workers: 10  # Himawari only: the ten segments of one full disk
+
+publish:
+  owner: null
+  slug_template: "{owner}/antara-{sensor}-frames"
+  title_template: "Antara {sensor} TIR frames"
+  keep_versions: true
+  attribution:
+    goes19: "NOAA GOES-19 ABI L1b, US Government work, public domain. Via the NOAA Open Data Dissemination programme on AWS."
+    himawari9: "JMA Himawari-9 AHI, redistributed by NOAA on AWS. Attribution to the Japan Meteorological Agency."
+    insat3ds: "ISRO INSAT-3DS TIR1 via MOSDAC. Licensed, attribution required, redistribution restricted."
+
+calibrate:
+  bt_valid_min: 150.0
+  bt_valid_max: 350.0
+
+features:
+  bt_norm_min: null
+  bt_norm_max: null
+  crop_size: 256
+  crops_per_frame: 8
+  roi_mode: most_active
+  roi_sample_frames: 6
+  repair_kernel: 3
+  augment:
+    hflip: true
+    vflip: true
+    rot90: true
+    intensity_jitter_k: 2.0
+
+split:
+  mode: event_window_chronological
+  ratios: {train: 0.70, val: 0.15, test: 0.15}
+  min_windows_per_sensor_per_split: 1
+
+triplets:
+  tolerance_min: 1.0
+  gap_strides_min: [20, 40, 60]
+  condition_on_gap: true
+
+train:
+  arch: a1_pyramid  # a1_pyramid | a2_field | a3_advect
+  seed: 42
+  epochs: 100
+  batch_size: 8
+  lr: 2.0e-4
+  optimizer: adamw
+  weight_decay: 1.0e-4
+  scheduler: cosine
+  warmup_epochs: 3
+  amp: true
+  early_stop_patience: 15
+
+  loss:
+    charbonnier: 1.0
+    census: 0.1
+    flow_smoothness: 0.05
+    advect: 0.0  # A3 sweep axis; 0.0 makes A3 equivalent to A1
+
+model:
+  a1_pyramid:
+    pyramid_levels: 4
+    base_channels: 32
+    corr_radius: 4
+    explicit_occlusion: true
+  a2_field:
+    latent_dim: 128
+    time_encoding_freqs: 8
+    decoder_blocks: 6
+  a3_advect:
+    inherit: a1_pyramid
+
+evaluate:
+  ssim_data_range: null  # derived from the normalization band once fixed
+  cloud_dice_thresholds_k: [240.0, 260.0]
+  report_per_sensor: true
+  report_per_regime: true
+  report_per_gap_duration: true
+
+promote:
+  metric: ssim
+  min_value: null
+  require_no_sensor_regression: true
+  challenger_alias: challenger
+  champion_alias: champion
+  require_approval_tag: true
+
+monitor:
+  drift_test: ks
+  drift_p_threshold: 0.01
+  psi_threshold: 0.2
+  reference_window: train
+  ks_sample_size: 20000
+  histogram_bins: 64
+  shadow_sensors: [goes19, himawari9]
+
+retrain:
+  trigger_on: [drift, ssim_floor_breach]
+  min_new_frames: 2000
+  cooldown_days: 7
+  register_as: challenger

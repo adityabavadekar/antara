@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+/* Institutional palette, docs/design.md section 3.
+   Flat by rule: no shadows, gradients, glows, blurs or rounded corners. Structure
+   comes from 1px rules and spacing. A government scientific portal reads as
+   credible because it is plain, not because it is styled. */
+@theme {
+  --color-surface: #ffffff;
+  --color-page: #f4f6f8;
+  --color-rule: #e2e6ea;
+
+  --color-ink: #1a1d21;
+  --color-ink-muted: #5c646d;
+
+  --color-primary: #0b3d6b;
+  --color-primary-hover: #0a3357;
+  --color-accent: #ff6b1a;
+  --color-success: #1a7f4b;
+  --color-error: #b3261e;
+
+  --radius-sharp: 2px;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-ink);
+}
+
+/* Every metric is read in a column, so digits must not shift width. */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Enforce the flat rule rather than trusting review to catch it. Anything that
+   needs a real shadow is the wrong component for this design. */
+* {
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none;
+}
+
+/* High-contrast toggle, the one accessibility control kept from the MOSDAC
+   utility strip (D-7a). Government portals offer this; it is not decoration. */
+[data-contrast="high"] {
+  --color-page: #ffffff;
+  --color-rule: #000000;
+  --color-ink: #000000;
+  --color-ink-muted: #1a1d21;
+  --color-primary: #00308f;
+}

@@ -1,0 +1,65 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+
+# Data and model artifacts — never in git (D-6)
+/data/
+outputs/
+checkpoints/
+imported_runs/
+mlruns/
+*.nc
+*.h5
+*.hdf
+*.npz
+*.npy
+*.pt
+*.pth
+*.onnx
+*.gif
+*.tif
+*.tiff
+
+# Exception: committed CI fixtures (D-6)
+!tests/fixtures/**/*.npz
+
+# DVC
+/data.dvc
+.dvc/cache/
+.dvc/tmp/
+
+# Airflow runtime
+/airflow/home/
+
+# Stamped at Kaggle packaging time, never committed
+/GIT_SHA
+airflow.db
+airflow.cfg
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Pulled reference copy of the ChronoTIR frontend lives in ~/chronotir-reference,
+# outside this repo by design (rules-and-decisions.md section 1). Guard against a stray copy.
+chronotir-reference/
+chronotir-backend/

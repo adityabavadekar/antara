@@ -1,0 +1,137 @@
+version: '3'
+
+vars:
+  PY: src tests airflow/dags scripts
+  AIRFLOW_PORT: '8080'
+  # uv sync installs exactly the extras it is given and removes the rest, so every sync
+  # names the full set.
+  EXTRAS: --extra serve --extra explain --extra dev
+
+x-pnpm: &pnpm
+  - sh: command -v pnpm
+    msg: "pnpm is missing: npm install -g pnpm"
+
+x-airflow-env: &airflow-env
+  AIRFLOW_HOME: '{{.ROOT_DIR}}/airflow/home'
+  AIRFLOW__CORE__DAGS_FOLDER: '{{.ROOT_DIR}}/airflow/dags'
+  AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__CORE__PARALLELISM: '4'
+
+tasks:
+  default:
+    cmds: [task --list]
+    silent: true
+
+  setup:
+    desc: install python and node dependencies
+    cmds:
+      - 'uv sync {{.EXTRAS}}'
+      - task: fe-install
+
+  setup-orchestrate:
+    desc: add Airflow and the Kaggle CLI (Airflow needs Linux or macOS)
+    cmds: ['uv sync {{.EXTRAS}} --extra orchestrate']
+
+  lint:
+    desc: ruff check and format check
+    cmds:
+      - uv run ruff check {{.PY}}
+      - uv run ruff format --check {{.PY}}
+
+  fmt:
+    desc: apply ruff fixes and formatting
+    cmds:
+      - uv run ruff check --fix {{.PY}}
+      - uv run ruff format {{.PY}}
+
+  types:
+    desc: ty and tsc
+    cmds:
+      - uv run ty check src/antara
+      - task: fe-types
+
+  test:
+    desc: unit tests, skipping slow and integration
+    cmds: [uv run pytest -m "not slow and not integration"]
+
+  test-all:
+    desc: every test including integration
+    cmds: [uv run pytest]
+
+  check:
+    desc: everything CI runs
+    cmds:
+      - task: lint
+      - task: types
+      - task: test
+
+  serve:
+    desc: API on HOST:PORT, default 127.0.0.1:8000
+    cmds: [uv run antara serve --reload]
+
+  train:
+    desc: local CPU smoke training run
+    cmds: [uv run antara train --config params.yaml --smoke]
+
+  dvc-repro:
+    desc: rebuild the data pipeline
+    cmds: [uv run dvc repro]
+
+  kaggle-check:
+    desc: which Kaggle account is authenticated
+    cmds: [uv run kaggle config view]
+
+  kaggle-sync:
+    desc: publish the source dataset and push the kernel
+    cmds: [uv run python scripts/kaggle_sync.py]
+
+  kaggle-run:
+    desc: run the data loop on Kaggle and verify the dataset
+    cmds: [uv run antara kaggle-run]
+
+  airflow-up:
+    desc: scheduler, dag-processor and web UI on :8080
+    env: *airflow-env
+    cmds:
+      - uv run airflow db migrate
+      - uv run airflow api-server -H 0.0.0.0 -p {{.AIRFLOW_PORT}} > airflow/home/api.log 2>&1 &
+      - uv run airflow dag-processor > airflow/home/dagproc.log 2>&1 &
+      - uv run airflow scheduler > airflow/home/scheduler.log 2>&1 &
+      - sleep 20
+      - 'echo "http://$(hostname -I | cut -d" " -f1):{{.AIRFLOW_PORT}}"'
+
+  airflow-down:
+    desc: stop airflow
+    cmds: ['pkill -f "airflow (api-server|scheduler|dag-processor)"; exit 0']
+
+  fe-dev:
+    desc: frontend dev server on :3000
+    dir: frontend
+    preconditions: *pnpm
+    cmds: [pnpm dev]
+
+  fe-build:
+    desc: frontend production build
+    dir: frontend
+    preconditions: *pnpm
+    cmds: [pnpm build]
+
+  fe-install:
+    internal: true
+    dir: frontend
+    preconditions: *pnpm
+    cmds: [pnpm install]
+
+  fe-types:
+    internal: true
+    dir: frontend
+    preconditions: *pnpm
+    cmds: [pnpm exec tsc --noEmit]
+
+  clean:
+    desc: remove caches and build artifacts
+    cmds:
+      - 'find . -type d -name __pycache__ -prune -exec rm -rf {} +'
+      - rm -rf .pytest_cache .ruff_cache .mypy_cache dist build
+      - rm -rf frontend/.next outputs/kaggle GIT_SHA

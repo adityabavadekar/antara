@@ -1,0 +1,17 @@
+{
+  "id": "OWNER/antara-data-loop",
+  "title": "Antara data loop",
+  "code_file": "antara_run.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "false",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "OWNER/antara-source"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
