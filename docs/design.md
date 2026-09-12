@@ -125,8 +125,12 @@ on domain data beats non-learned domain-agnostic methods* is the meaningful clai
 A platform for operating and inspecting the interpolation product, six routes enumerated in
 [`frontend-features.md`](frontend-features.md). This section is the visual language only.
 
-Target: a government scientific data portal (MOSDAC, Bhuvan). Institutional, dense,
-accessible, rather than a dark mission-control dashboard.
+Target: a government scientific data portal (MOSDAC, Bhuvan). Institutional, dense, accessible.
+
+**Light and dark, both first-class**, on `light | dark | system` with the choice persisted. Dark is
+a desaturated slate ground keeping the same 1px-rule structure and no elevation; the accent carries
+emphasis rather than brightness. Every token pair is verified at WCAG AA, and the high-contrast
+toggle composes with either theme.
 
 **Revises D-7a.** The original eight routes included thin re-implementations of MLflow, DVC and
 Grafana views. Those are withdrawn; a route now earns its place by showing something the

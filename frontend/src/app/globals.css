@@ -1,4 +1,8 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
 
 /* Institutional palette, docs/design.md section 3.
    Flat by rule: no shadows, gradients, glows, blurs or rounded corners. Structure
@@ -22,7 +26,39 @@
 }
 
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
+  --background: #f4f6f8;
+  --foreground: #1a1d21;
+  --card: #ffffff;
+  --card-foreground: #1a1d21;
+  --popover: #ffffff;
+  --popover-foreground: #1a1d21;
+  --primary: #0b3d6b;
+  --primary-foreground: #ffffff;
+  --secondary: #f4f6f8;
+  --secondary-foreground: #1a1d21;
+  --muted: #f4f6f8;
+  --muted-foreground: #5c646d;
+  --accent: #fff1e8;
+  --accent-foreground: #1a1d21;
+  --destructive: #b3261e;
+  --border: #e2e6ea;
+  --input: #e2e6ea;
+  --ring: #0b3d6b;
+  --chart-1: #0b3d6b;
+  --chart-2: #ff6b1a;
+  --chart-3: #1a7f4b;
+  --chart-4: #5c646d;
+  --chart-5: #b3261e;
+  --radius: 2px;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #1a1d21;
+  --sidebar-primary: #0b3d6b;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f4f6f8;
+  --sidebar-accent-foreground: #1a1d21;
+  --sidebar-border: #e2e6ea;
+  --sidebar-ring: #0b3d6b;
 }
 
 body {
@@ -43,12 +79,128 @@ body {
   filter: none;
 }
 
-/* High-contrast toggle, the one accessibility control kept from the MOSDAC
-   utility strip (D-7a). Government portals offer this; it is not decoration. */
+/* Dark theme. Institutional rather than mission-control: a desaturated slate ground, the
+   same 1px-rule structure, and no elevation. Thermal-IR frames are rendered on a dark
+   surround here, so the accent carries emphasis instead of brightness. */
+.dark {
+  --color-surface: #171a1d;
+  --color-page: #0f1113;
+  --color-rule: #2b3035;
+
+  --color-ink: #e8eaec;
+  --color-ink-muted: #9aa2aa;
+
+  --color-primary: #4a90c2;
+  --color-primary-hover: #5fa3d3;
+  --color-accent: #ff8442;
+  --color-success: #3fa877;
+  --color-error: #e2635b;
+
+  --background: #0f1113;
+  --foreground: #e8eaec;
+  --card: #171a1d;
+  --card-foreground: #e8eaec;
+  --popover: #171a1d;
+  --popover-foreground: #e8eaec;
+  --primary: #4a90c2;
+  --primary-foreground: #0f1113;
+  --secondary: #1f2327;
+  --secondary-foreground: #e8eaec;
+  --muted: #1f2327;
+  --muted-foreground: #9aa2aa;
+  --accent: #2a1f18;
+  --accent-foreground: #e8eaec;
+  --destructive: #e2635b;
+  --border: #2b3035;
+  --input: #2b3035;
+  --ring: #4a90c2;
+  --chart-1: #4a90c2;
+  --chart-2: #ff8442;
+  --chart-3: #3fa877;
+  --chart-4: #9aa2aa;
+  --chart-5: #e2635b;
+  --sidebar: #171a1d;
+  --sidebar-foreground: #e8eaec;
+  --sidebar-primary: #4a90c2;
+  --sidebar-primary-foreground: #0f1113;
+  --sidebar-accent: #1f2327;
+  --sidebar-accent-foreground: #e8eaec;
+  --sidebar-border: #2b3035;
+  --sidebar-ring: #4a90c2;
+}
+
+/* High contrast composes with either theme. */
+.dark[data-contrast="high"] {
+  --color-page: #000000;
+  --color-surface: #000000;
+  --color-rule: #ffffff;
+  --color-ink: #ffffff;
+  --color-ink-muted: #e8eaec;
+  --color-primary: #7cc0f0;
+}
+
+/* High-contrast toggle: government portals offer this, and it is not decoration. */
 [data-contrast="high"] {
   --color-page: #ffffff;
   --color-rule: #000000;
   --color-ink: #000000;
   --color-ink-muted: #1a1d21;
   --color-primary: #00308f;
+}
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
 }

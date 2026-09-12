@@ -1,25 +1,27 @@
 import type { Metadata } from "next";
+import { Geist } from "next/font/google";
+
+import { Shell } from "@/components/layout/shell";
+import { SkipToMain } from "@/components/layout/skip-to-main";
+import { ThemeProvider } from "@/components/layout/theme-provider";
+import { cn } from "@/lib/utils";
 import "./globals.css";
+
+const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
 export const metadata: Metadata = {
   title: "Antara",
-  description:
-    "Temporal densification of geostationary thermal-infrared satellite imagery",
+  description: "Temporal densification of geostationary thermal-infrared satellite imagery",
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{ children: React.ReactNode }>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={cn("font-sans", geist.variable)} suppressHydrationWarning>
       <body className="antialiased">
-        <a
-          href="#main"
-          className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:bg-surface focus:p-3 focus:text-primary"
-        >
-          Skip to main content
-        </a>
-        {children}
+        <ThemeProvider>
+          <SkipToMain />
+          <Shell>{children}</Shell>
+        </ThemeProvider>
       </body>
     </html>
   );
