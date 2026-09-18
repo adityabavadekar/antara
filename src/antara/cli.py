@@ -10,6 +10,7 @@ from typing import TypedDict
 import typer
 
 from antara.config import get_settings
+from antara.data.types import STORE_SUFFIX
 
 app = typer.Typer(add_completion=False, help="Antara pipeline commands.")
 
@@ -187,7 +188,7 @@ def sync(
             while day < end:
                 stop = min(day + timedelta(days=1), end)
                 free = shutil.disk_usage(frames).free
-                stored = sum(f.stat().st_size for f in frames.glob("*.npz"))
+                stored = sum(f.stat().st_size for f in frames.glob(f"*{STORE_SUFFIX}"))
                 floor = limits.get("min_free_bytes", MIN_FREE_BYTES)
                 if free < floor:
                     typer.echo(

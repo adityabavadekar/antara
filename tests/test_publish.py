@@ -23,7 +23,7 @@ def test_metadata_shape(tmp_path: Path) -> None:
 def test_metadata_is_not_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`dataset-metadata.json` is config, not a frame, so it must not be counted."""
     # write_bytes, not write_text: Windows translates "\n" to "\r\n" and the byte count shifts.
-    (tmp_path / "a.npz").write_bytes(b"x" * 10)
+    (tmp_path / "a.h5").write_bytes(b"x" * 10)
     (tmp_path / "index.csv").write_bytes(b"sensor\n")
 
     monkeypatch.setattr(pub, "owned", lambda: set())
@@ -35,7 +35,7 @@ def test_metadata_is_not_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
 
 def test_new_slug_creates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "a.npz").write_bytes(b"x")
+    (tmp_path / "a.h5").write_bytes(b"x")
     seen: list[list[str]] = []
     monkeypatch.setattr(pub, "owned", lambda: set())
     monkeypatch.setattr(pub, "run", lambda args, timeout=3600: (seen.append(args), (0, "ok"))[1])
@@ -46,7 +46,7 @@ def test_new_slug_creates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_existing_slug_versions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A re-run adds a version rather than a second dataset."""
-    (tmp_path / "a.npz").write_bytes(b"x")
+    (tmp_path / "a.h5").write_bytes(b"x")
     seen: list[list[str]] = []
     monkeypatch.setattr(pub, "owned", lambda: {"o/have"})
     monkeypatch.setattr(pub, "run", lambda args, timeout=3600: (seen.append(args), (0, "ok"))[1])
@@ -58,7 +58,7 @@ def test_existing_slug_versions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
 
 def test_keep_tabular_always_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Without it Kaggle rewrites `index.csv`, the corpus's source of truth."""
-    (tmp_path / "a.npz").write_bytes(b"x")
+    (tmp_path / "a.h5").write_bytes(b"x")
     seen: list[list[str]] = []
     monkeypatch.setattr(pub, "owned", lambda: set())
     monkeypatch.setattr(pub, "run", lambda args, timeout=3600: (seen.append(args), (0, "ok"))[1])
@@ -68,7 +68,7 @@ def test_keep_tabular_always_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 
 def test_failure_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "a.npz").write_bytes(b"x")
+    (tmp_path / "a.h5").write_bytes(b"x")
     monkeypatch.setattr(pub, "owned", lambda: set())
     monkeypatch.setattr(pub, "run", lambda args, timeout=3600: (1, "403 Forbidden"))
 
@@ -93,25 +93,25 @@ def test_stage_puts_frames_in_a_subfolder(tmp_path: Path) -> None:
     """Frames in one folder, so the metadata is not buried among hundreds of rows."""
     src = tmp_path / "frames"
     src.mkdir()
-    (src / "a.npz").write_bytes(b"x")
-    (src / "b.npz").write_bytes(b"y")
+    (src / "a.h5").write_bytes(b"x")
+    (src / "b.h5").write_bytes(b"y")
     (src / "index.csv").write_text("sensor\n")
 
     up = pub.stage(src, tmp_path / "up", "frames")
-    assert {p.name for p in (up / "frames").iterdir()} == {"a.npz", "b.npz"}
+    assert {p.name for p in (up / "frames").iterdir()} == {"a.h5", "b.h5"}
     assert (up / "index.csv").is_file()
-    assert not (up / "a.npz").exists()
+    assert not (up / "a.h5").exists()
 
 
 def test_stage_does_not_duplicate_bytes(tmp_path: Path) -> None:
     """Hardlinks, so restructuring a multi-GB corpus costs nothing."""
     src = tmp_path / "frames"
     src.mkdir()
-    (src / "a.npz").write_bytes(b"x" * 1000)
+    (src / "a.h5").write_bytes(b"x" * 1000)
 
     up = pub.stage(src, tmp_path / "up", "frames")
-    linked = (up / "frames" / "a.npz").stat()
-    original = (src / "a.npz").stat()
+    linked = (up / "frames" / "a.h5").stat()
+    original = (src / "a.h5").stat()
     if not original.st_ino:
         pytest.skip("no inode numbers on this filesystem")
     assert linked.st_ino == original.st_ino
@@ -121,13 +121,13 @@ def test_stage_is_idempotent(tmp_path: Path) -> None:
     """A re-publish drops frames from the previous staging."""
     src = tmp_path / "frames"
     src.mkdir()
-    (src / "a.npz").write_bytes(b"x")
+    (src / "a.h5").write_bytes(b"x")
 
     pub.stage(src, tmp_path / "up", "frames")
-    (src / "a.npz").unlink()
-    (src / "b.npz").write_bytes(b"y")
+    (src / "a.h5").unlink()
+    (src / "b.h5").write_bytes(b"y")
     up = pub.stage(src, tmp_path / "up", "frames")
-    assert {p.name for p in (up / "frames").iterdir()} == {"b.npz"}
+    assert {p.name for p in (up / "frames").iterdir()} == {"b.h5"}
 
 
 def test_fetch_log_keeps_only_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -137,9 +137,9 @@ def test_fetch_log_keeps_only_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     def fake(*args: str, timeout: int = 900) -> tuple[int, str]:
         dest = Path(args[args.index("-p") + 1])
         (dest / "run.log").write_text('[{"data": "hello", "stream_name": "stdout"}]')
-        (dest / "frame.npz").write_bytes(b"x" * 5000)
+        (dest / "frame.h5").write_bytes(b"x" * 5000)
         (dest / "data").mkdir()
-        (dest / "data" / "big.npz").write_bytes(b"y" * 5000)
+        (dest / "data" / "big.h5").write_bytes(b"y" * 5000)
         return 0, ""
 
     monkeypatch.setattr(kg, "kaggle", fake)

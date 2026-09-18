@@ -22,6 +22,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from antara.data.types import STORE_SUFFIX
+
 log = logging.getLogger(__name__)
 
 LICENSE = "other"
@@ -71,12 +73,26 @@ SENSORS = {
             "with no external table version to track."
         ),
     },
+    "insat3dr": {
+        "platform": "INSAT-3DR",
+        "instrument": "Imager, TIR1",
+        "product": "3RIMG_L1B_STD",
+        "subsatellite_lon": 74.0,
+        "grid": "2816 x 2805, 4 km at nadir",
+        "operator": "ISRO / MOSDAC",
+        "source": "MOSDAC (authenticated)",
+        "calibration": (
+            "Counts to brightness temperature through `IMG_TIR1_TEMP`, a 1024-entry lookup table "
+            "carried inside each granule, indexed by the clipped counts. Reproducible per file, "
+            "with no external table version to track."
+        ),
+    },
 }
 
 COLUMNS = [
     ("sensor", "which sensor produced the frame"),
     ("timestamp", "scan start, ISO-8601 UTC"),
-    ("path", "the `.npz` filename in this dataset"),
+    ("path", "the frame filename in this dataset"),
     ("shape", "grid, `rows x cols`"),
     ("bt_min / bt_max / bt_mean / bt_std", "brightness temperature statistics, kelvin, NaN-aware"),
     ("nan_fraction", "share of the grid that is off-disk or undecodable"),
@@ -202,7 +218,7 @@ def publish(
     """
     if not frames_dir.is_dir():
         raise FileNotFoundError(frames_dir)
-    if not any(p.suffix == ".npz" for p in frames_dir.iterdir() if p.is_file()):
+    if not any(p.suffix == STORE_SUFFIX for p in frames_dir.iterdir() if p.is_file()):
         raise ValueError(f"{frames_dir} holds no frames to publish")
 
     upload = stage(frames_dir, staging or frames_dir.parent / f".publish-{frames_dir.name}", subdir)
@@ -238,16 +254,16 @@ def publish(
 
 
 def stage(frames_dir: Path, staging: Path, subdir: str = "frames") -> Path:
-    """Lay the payload out as `frames/*.npz` plus root metadata.
+    """Lay the payload out as `frames/*` plus root metadata.
 
     Hardlinks, so restructuring a multi-GB corpus costs nothing and the ingest tree is
-    untouched. The folder keeps the metadata from being buried among hundreds of `.npz` rows.
+    untouched. The folder keeps the metadata from being buried among hundreds of frame rows.
     """
     if staging.exists():
         shutil.rmtree(staging)
     (staging / subdir).mkdir(parents=True)
 
-    for f in sorted(frames_dir.glob("*.npz")):
+    for f in sorted(frames_dir.glob(f"*{STORE_SUFFIX}")):
         try:
             (staging / subdir / f.name).hardlink_to(f)
         except OSError:
@@ -355,7 +371,7 @@ are a collection choice, not upstream loss.
 ## Layout
 
 ```
-{subdir}/                 the frames, one `.npz` each, `float16`, deflate-compressed
+{subdir}/                 the frames, one HDF5 each: raw arrays + calibration table
 index.csv                 one row per frame, the source of truth
 antara-manifest.json      machine-readable provenance
 README.md                 this file
@@ -369,8 +385,8 @@ Upstream granule to stored frame, in order:
 2. **Calibrated.** {info.get("calibration", "See the upstream product guide.")}
 3. **Characterised.** Per-frame statistics computed NaN-aware and written to `index.csv`:
    BT range and moments, off-disk fraction, and cloud fractions at 240 K and 260 K.
-4. **Cast to `float16`** and saved with `np.savez_compressed` (deflate). At 180-330 K that is
-   ~0.03 K resolution, below sensor noise, at half the bytes of `float32` before compression.
+4. **Cast to `float16`** and saved in HDF5 (`.h5`) format with gzip compression and shuffle filter.
+   At 180-330 K that is ~0.03 K resolution, below sensor noise, at half the bytes of `float32`.
 5. **Indexed**, then the raw granule was **deleted**. Storage is bounded by design, so the
    projection metadata needed to locate pixels travels in the index rather than the granule.
 
@@ -382,11 +398,11 @@ calibration above. Frames are on the sensor's native fixed grid.
 ## Reading a frame
 
 ```python
-import numpy as np, pandas as pd
+import h5py, pandas as pd
 
 idx = pd.read_csv("index.csv", parse_dates=["timestamp"]).sort_values("timestamp")
-with np.load("{subdir}/" + idx.path.iloc[0]) as z:
-    bt = z["matrix"].astype("float32")   # kelvin, NaN off-disk
+with h5py.File("{subdir}/" + idx.path.iloc[0], "r") as f:
+    bt = f["matrix"][:].astype("float32")   # kelvin, NaN off-disk
 ```
 
 `index.csv` columns:

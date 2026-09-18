@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 STORE_DTYPE = np.float16
+STORE_SUFFIX = ".h5"
 MIN_FREE_BYTES = 2 * 1024**3
 
 

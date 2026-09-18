@@ -15,6 +15,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from antara.data.types import STORE_SUFFIX
+
 log = logging.getLogger(__name__)
 
 TERMINAL = {"complete", "error", "cancelacknowledged", "cancelrequested"}
@@ -172,7 +174,7 @@ def dataset_ready(slug: str, settle_s: int = 180, poll_s: int = 15) -> dict:
     rows: list[dict[str, str]] = []
     while True:
         rows = list_files(slug)
-        frames = [r for r in rows if (r.get("name") or "").endswith(".npz")]
+        frames = [r for r in rows if (r.get("name") or "").endswith(STORE_SUFFIX)]
         if frames and any((r.get("name") or "") == "index.csv" for r in rows):
             break
         if time.monotonic() > deadline:
@@ -180,7 +182,7 @@ def dataset_ready(slug: str, settle_s: int = 180, poll_s: int = 15) -> dict:
         log.info("%s: not ready yet (%d files), waiting", slug, len(rows))
         time.sleep(poll_s)
 
-    frames = [r for r in rows if (r.get("name") or "").endswith(".npz")]
+    frames = [r for r in rows if (r.get("name") or "").endswith(STORE_SUFFIX)]
     names = {r.get("name") or "" for r in rows}
     return {
         "slug": slug,

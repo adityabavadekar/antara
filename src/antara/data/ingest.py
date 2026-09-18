@@ -8,6 +8,7 @@ conversion cannot leak disk.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import logging
 import os
@@ -24,7 +25,14 @@ from types import ModuleType
 import numpy as np
 
 from antara.data import goes, himawari, insat
-from antara.data.types import MIN_FREE_BYTES, STORE_DTYPE, FrameMeta, GranuleRef, Progress
+from antara.data.types import (
+    MIN_FREE_BYTES,
+    STORE_DTYPE,
+    STORE_SUFFIX,
+    FrameMeta,
+    GranuleRef,
+    Progress,
+)
 
 log = logging.getLogger(__name__)
 
@@ -73,11 +81,141 @@ def describe(bt: np.ndarray, dice_thresholds_k: tuple[float, float] = (240.0, 26
     }
 
 
-def store(bt: np.ndarray, dst: Path) -> int:
-    """Write compressed float16 and return the byte count."""
+def store(
+    bt: np.ndarray,
+    dst: Path,
+    raw: dict[str, object] | None = None,
+    calibration: dict[str, object] | None = None,
+    source: dict[str, object] | None = None,
+) -> int:
+    """Write the frame plus what is needed to re-derive it. Returns the byte count.
+
+    HDF5 with shuffle+gzip rather than `savez_compressed`: the byte transpose exploits the
+    low entropy of the high byte in 12-bit sensor counts, which zlib alone cannot, and lands
+    under the size of the source granule instead of over it.
+
+    Raw arrays and the calibration table travel with the frame, so a wrong conversion can be
+    undone without re-downloading. `matrix` is written only when the raw arrays cannot
+    reproduce it, since keeping both doubles the frame for no information.
+    """
     dst.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(dst, matrix=bt.astype(STORE_DTYPE))
+    import h5py
+
+    arrays: dict[str, np.ndarray] = {}
+    for key, value in (raw or {}).items():
+        if isinstance(value, np.ndarray):
+            arrays[f"raw_{key}"] = value
+    derivable = bool(calibration and calibration.get("reversible")) and (
+        "raw_packed" in arrays or {"raw_counts", "raw_lut"} <= set(arrays)
+    )
+    if not derivable:
+        arrays["matrix"] = bt.astype(STORE_DTYPE)
+
+    tmp = dst.with_suffix(dst.suffix + ".part")
+    with h5py.File(tmp, "w") as f:
+        for name, arr in arrays.items():
+            small = arr.size < 4096
+            f.create_dataset(
+                name,
+                data=arr,
+                compression="gzip",
+                compression_opts=9,
+                shuffle=not small,
+                chunks=None if small else True,
+            )
+        if calibration:
+            f.attrs["calibration_json"] = json.dumps(calibration, default=str)
+        if source:
+            f.attrs["source_json"] = json.dumps(source, default=str)
+        f.attrs["stored_dtype"] = np.dtype(STORE_DTYPE).name
+    tmp.rename(dst)
     return dst.stat().st_size
+
+
+def read_attrs(path: Path) -> dict[str, object]:
+    """Calibration and source provenance recorded with a stored frame."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        out: dict[str, object] = {}
+        for key in ("calibration_json", "source_json"):
+            if key in f.attrs:
+                out[key.removesuffix("_json")] = json.loads(str(f.attrs[key]))
+        return out
+
+
+def load_frame(path: Path) -> np.ndarray:
+    """Calibrated BT for a stored frame, from `matrix` or re-derived from the raw arrays."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        if "matrix" in f:
+            return f["matrix"][:].astype("f4")
+    bt = recalibrate(path)
+    if bt is None:
+        raise ValueError(f"{path}: neither matrix nor reversible raw arrays")
+    return bt
+
+
+def stored_arrays(path: Path) -> list[str]:
+    """Array names in a stored frame, for verifying reversibility without loading it."""
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        return sorted(f.keys())
+
+
+def recalibrate(path: Path) -> np.ndarray | None:
+    """Re-derive BT from the stored raw arrays, ignoring `matrix`.
+
+    Returns None when the frame holds no reversible raw data.
+    """
+    import h5py
+
+    with h5py.File(path, "r") as f:
+        if "calibration_json" not in f.attrs:
+            return None
+        cal = json.loads(str(f.attrs["calibration_json"]))
+        names = set(f.keys())
+        if {"raw_counts", "raw_lut"} <= names:
+            counts, lut = f["raw_counts"][:], f["raw_lut"][:]
+            return lut[np.clip(counts, 0, len(lut) - 1)].astype("f4")
+        if "raw_packed" in names:
+            packed = f["raw_packed"][:].astype("f8")
+            rad = np.where(
+                packed == cal["fill_value"],
+                np.nan,
+                packed * cal["scale_factor"] + cal["add_offset"],
+            )
+            rad = np.where(rad > 0, rad, np.nan)
+            return (
+                (
+                    cal["planck_fk2"]
+                    / np.log(cal["planck_fk1"] / np.maximum(rad, cal["rad_floor"]) + 1.0)
+                    - cal["planck_bc1"]
+                )
+                / cal["planck_bc2"]
+            ).astype("f4")
+    return None
+
+
+def sha256(path: Path, limit: int = 64 << 20) -> str:
+    """Hash the source granule so a stored frame traces to exact bytes.
+
+    Capped, since hashing a 420MB granule in full costs more than converting it.
+    """
+    h = hashlib.sha256()
+    n = 0
+    targets = sorted(x for x in path.rglob("*") if x.is_file()) if path.is_dir() else [path]
+    for f in targets:
+        with open(f, "rb") as fh:
+            while chunk := fh.read(1 << 20):
+                if n + len(chunk) >= limit:
+                    h.update(chunk[: limit - n])
+                    return h.hexdigest()
+                h.update(chunk)
+                n += len(chunk)
+    return h.hexdigest()
 
 
 def read_index(path: Path) -> dict[str, dict[str, str]]:
@@ -216,7 +354,7 @@ def ingest_window(
 
     todo: list[tuple[GranuleRef, Path, bool]] = []
     for ref in refs:
-        out = out_dir / (Path(ref.filename).stem + ".npz")
+        out = out_dir / (Path(ref.filename).stem + STORE_SUFFIX)
         indexed = out.name in done
         if indexed and out.exists():
             p.skipped += 1
@@ -227,7 +365,7 @@ def ingest_window(
     if on_progress:
         on_progress(p)
 
-    stored_total = sum(f.stat().st_size for f in out_dir.glob("*.npz"))
+    stored_total = sum(f.stat().st_size for f in out_dir.glob(f"*{STORE_SUFFIX}"))
     if max_stored_bytes:
         log.info(
             "%s holds %.2f GB of %.1f GB", out_dir.name, stored_total / 1e9, max_stored_bytes / 1e9
@@ -282,8 +420,22 @@ def ingest_window(
                 )
                 bt, attrs = mod.read_bt(fetched)
                 bounds = attrs.pop("geo_bounds", None)
+                raw = attrs.pop("raw", None)
+                calibration = attrs.pop("calibration", None)
                 stats = describe(bt)
-                stored = store(bt, out)
+                source = {
+                    "granule": Path(ref.filename).name,
+                    "remote_id": getattr(ref, "remote_id", None),
+                    "sha256_prefix": sha256(fetched),
+                    "source_bytes": source_bytes,
+                }
+                stored = store(bt, out, raw=raw, calibration=calibration, source=source)
+                attrs["source_sha256"] = source["sha256_prefix"]
+                attrs["calibration"] = calibration
+                attrs["stored_arrays"] = stored_arrays(out)
+                attrs["calibration_reversible"] = bool(
+                    calibration and calibration.get("reversible")
+                )
                 meta = FrameMeta(
                     sensor=sensor,
                     timestamp=ref.timestamp,

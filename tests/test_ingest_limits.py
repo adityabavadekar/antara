@@ -34,13 +34,15 @@ def meta(name: str, ts: datetime, out: Path) -> FrameMeta:
 
 def test_store_roundtrip(tmp_path: Path) -> None:
     """float16 on disk, and the byte count is what the index records."""
+    import h5py
+
     bt = np.full((8, 8), 273.15, dtype="f4")
-    dst = tmp_path / "f.npz"
+    dst = tmp_path / "f.h5"
     n = store(bt, dst)
     assert n > 0 and dst.exists()
-    with np.load(dst) as z:
+    with h5py.File(dst, "r") as z:
         assert z["matrix"].dtype == np.float16
-        assert np.allclose(z["matrix"], 273.15, atol=0.01)
+        assert np.allclose(z["matrix"][:], 273.15, atol=0.01)
 
 
 def test_malformed_line_is_dropped(tmp_path: Path) -> None:

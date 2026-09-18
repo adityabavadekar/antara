@@ -125,4 +125,29 @@ def read_bt(path: Path) -> tuple[np.ndarray, dict[str, object]]:
                 ]
         except Exception as exc:
             log.warning("no geolocation for %s: %s", path.name, exc)
+
+    # satpy owns AHI calibration, so the table is not in the file; counts still allow a
+    # later read to be compared against this one.
+    try:
+        cscn = Scene(reader="ahi_hsd", filenames=files)
+        cscn.load([BAND], calibration="counts")
+        attrs["raw"] = {"counts": np.asarray(cscn[BAND].values, dtype="f4")}
+    except Exception as exc:
+        log.warning("no raw counts for %s: %s", path.name, exc)
+    attrs["calibration"] = {
+        "method": "satpy ahi_hsd calibration='brightness_temperature'",
+        "note": "HSD block-5 radiance coefficients then Planck, applied by satpy",
+        "satpy_version": _satpy_version(),
+        "reversible": False,
+    }
     return arr, attrs
+
+
+def _satpy_version() -> str:
+    """satpy owns AHI calibration, so its version is part of the frame's lineage."""
+    try:
+        import satpy
+
+        return str(satpy.__version__)
+    except Exception:
+        return "unknown"

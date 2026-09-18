@@ -80,7 +80,14 @@ def read_bt(path: Path) -> tuple[np.ndarray, dict[str, object]]:
     import netCDF4
 
     with netCDF4.Dataset(str(path)) as ds:
-        rad = np.ma.filled(ds.variables["Rad"][:].astype("f4"), np.nan)
+        var = ds.variables["Rad"]
+        scale, offset = float(var.scale_factor), float(var.add_offset)
+        fill = int(var._FillValue)
+        ds.set_auto_maskandscale(False)
+        packed = np.asarray(ds.variables["Rad"][:]).copy()
+        dqf = np.asarray(ds.variables["DQF"][:]).astype("i1").copy()
+        ds.set_auto_maskandscale(True)
+        rad = np.where(packed == fill, np.nan, packed * scale + offset).astype("f4")
         fk1 = float(ds.variables["planck_fk1"][:])
         fk2 = float(ds.variables["planck_fk2"][:])
         bc1 = float(ds.variables["planck_bc1"][:])
@@ -114,4 +121,19 @@ def read_bt(path: Path) -> tuple[np.ndarray, dict[str, object]]:
     rad = np.where(rad > 0, rad, np.nan)
     bt = (fk2 / np.log(fk1 / np.maximum(rad, RAD_FLOOR) + 1.0) - bc1) / bc2
     attrs["geo_bounds"] = list(geo_bounds)
+    # Packed DN and coefficients: radiance and BT stay re-derivable after pruning.
+    attrs["raw"] = {"packed": packed, "dqf": dqf}
+    attrs["calibration"] = {
+        "method": "Planck inversion",
+        "planck_fk1": fk1,
+        "planck_fk2": fk2,
+        "planck_bc1": bc1,
+        "planck_bc2": bc2,
+        "scale_factor": scale,
+        "add_offset": offset,
+        "fill_value": int(fill),
+        "rad_floor": RAD_FLOOR,
+        "formula": "rad = packed*scale + offset; bt = (fk2/ln(fk1/rad + 1) - bc1)/bc2",
+        "reversible": True,
+    }
     return bt.astype("f4"), attrs

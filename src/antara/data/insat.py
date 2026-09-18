@@ -182,4 +182,15 @@ def read_bt(path: Path) -> tuple[np.ndarray, dict[str, object]]:
             attrs["geo_bounds"] = bounds
 
     bt = lut[np.clip(counts, 0, len(lut) - 1)]
+    # Counts and table travel with the frame: BT alone cannot be recalibrated once the
+    # granule is pruned.
+    attrs["raw"] = {"counts": counts.astype("u2"), "lut": lut.astype("f4"), "lut_name": LUT}
+    attrs["calibration"] = {
+        "method": "granule LUT",
+        "lut_dataset": LUT,
+        "lut_entries": len(lut),
+        "lut_min_k": float(lut.min()),
+        "lut_max_k": float(lut.max()),
+        "reversible": True,
+    }
     return bt.astype("f4"), attrs
