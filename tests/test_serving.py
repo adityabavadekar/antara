@@ -199,7 +199,9 @@ def test_batch_densify_requires_24_hours_and_exports_netcdf(tmp_path: Path) -> N
     app = create_app()
     client = TestClient(app)
     base = datetime(2026, 9, 10, tzinfo=UTC)
-    frames = [np.full((4, 4), 280.0 + index * 0.1, dtype=np.float32).tolist() for index in range(49)]
+    frames = [
+        np.full((4, 4), 280.0 + index * 0.1, dtype=np.float32).tolist() for index in range(49)
+    ]
     timestamps = [
         (base + (datetime(2026, 9, 10, 0, 30, tzinfo=UTC) - base) * index).isoformat()
         for index in range(49)
@@ -257,7 +259,9 @@ def test_densify_series_resolves_frames_from_index(tmp_path: Path) -> None:
         row.update(
             {
                 "sensor": "insat3ds",
-                "timestamp": datetime(2026, 9, 10, index // 2, (index % 2) * 30, tzinfo=UTC).isoformat(),
+                "timestamp": datetime(
+                    2026, 9, 10, index // 2, (index % 2) * 30, tzinfo=UTC
+                ).isoformat(),
                 "path": filename,
                 "shape": "8x8",
             }
@@ -320,7 +324,9 @@ def test_preview_animation_uses_index(tmp_path: Path) -> None:
         row.update(
             {
                 "sensor": "insat3ds",
-                "timestamp": datetime(2026, 9, 10, index // 2, (index % 2) * 30, tzinfo=UTC).isoformat(),
+                "timestamp": datetime(
+                    2026, 9, 10, index // 2, (index % 2) * 30, tzinfo=UTC
+                ).isoformat(),
                 "path": filename,
             }
         )

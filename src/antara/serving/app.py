@@ -155,8 +155,10 @@ def _resolve_gap_min(req: DensifyPairRequest) -> int | None:
     delta_minutes = (req.t2_timestamp - req.t0_timestamp).total_seconds() / 60.0
     if delta_minutes <= 0:
         raise HTTPException(status_code=422, detail="'t2_timestamp' must be after 't0_timestamp'")
-    if not delta_minutes.is_integer():
-        raise HTTPException(status_code=422, detail="Frame timestamps must be an integer number of minutes apart")
+    if delta_minutes != int(delta_minutes):
+        raise HTTPException(
+            status_code=422, detail="Frame timestamps must be an integer number of minutes apart"
+        )
 
     resolved_gap = int(delta_minutes)
     if req.gap_min is not None and req.gap_min != resolved_gap:
@@ -267,7 +269,9 @@ def create_app() -> FastAPI:
                 "requested_export_netcdf": req.export_netcdf,
             }
         if req.index_path is not None and (req.frames is not None or req.frames_b64 is not None):
-            raise HTTPException(status_code=422, detail="Use either inline frames or 'index_path', not both")
+            raise HTTPException(
+                status_code=422, detail="Use either inline frames or 'index_path', not both"
+            )
         timestamps = req.timestamps
         if timestamps is None and req.index_path is not None:
             from antara.data.ingest import read_index
@@ -281,15 +285,21 @@ def create_app() -> FastAPI:
             indexed_rows.sort(key=lambda row: row["timestamp"])
             timestamps = [datetime.fromisoformat(row["timestamp"]) for row in indexed_rows]
         if timestamps is None:
-            raise HTTPException(status_code=422, detail="'timestamps' are required for inline frames")
+            raise HTTPException(
+                status_code=422, detail="'timestamps' are required for inline frames"
+            )
         requested_count = len(req.frames or req.frames_b64 or timestamps)
         if len(timestamps) != requested_count:
-            raise HTTPException(status_code=422, detail="'timestamps' must match the input frame count")
+            raise HTTPException(
+                status_code=422, detail="'timestamps' must match the input frame count"
+            )
         if len(timestamps) < 2:
             raise HTTPException(status_code=422, detail="At least two input frames are required")
         if strict_batch:
             if req.sensor not in {"insat3ds", "insat3dr"}:
-                raise HTTPException(status_code=422, detail="'/batch/densify' accepts INSAT sensors only")
+                raise HTTPException(
+                    status_code=422, detail="'/batch/densify' accepts INSAT sensors only"
+                )
             if len(timestamps) != 49:
                 raise HTTPException(
                     status_code=422,
@@ -322,7 +332,10 @@ def create_app() -> FastAPI:
                     )
                 frames.append(load_frame(index_file.parent / row["path"]))
         elif req.frames is not None:
-            frames = [_resolve_array(frame, None, None, f"frames[{i}]") for i, frame in enumerate(req.frames)]
+            frames = [
+                _resolve_array(frame, None, None, f"frames[{i}]")
+                for i, frame in enumerate(req.frames)
+            ]
         else:
             if not req.shape or len(req.shape) != 2:
                 raise HTTPException(status_code=422, detail="'shape' is required for base64 frames")
@@ -338,11 +351,12 @@ def create_app() -> FastAPI:
             _validate_bt_input(frame, f"frames[{i}]")
 
         input_gaps = [
-            (later - earlier).total_seconds() / 60.0
-            for earlier, later in pairwise(timestamps)
+            (later - earlier).total_seconds() / 60.0 for earlier, later in pairwise(timestamps)
         ]
         if any(gap != 30.0 for gap in input_gaps):
-            raise HTTPException(status_code=422, detail="Input timestamps must be consecutive at 30-minute cadence")
+            raise HTTPException(
+                status_code=422, detail="Input timestamps must be consecutive at 30-minute cadence"
+            )
 
         output_frames: list[np.ndarray] = [frames[0]]
         output_timestamps: list[datetime] = [timestamps[0]]
@@ -371,8 +385,11 @@ def create_app() -> FastAPI:
         if req.export_netcdf or strict_batch:
             import xarray as xr
 
-            destination = Path(req.output_path) if req.output_path else settings.outputs_root / (
-                f"{req.sensor}_{output_timestamps[0].strftime('%Y%m%dT%H%M%SZ')}_15min.nc"
+            destination = (
+                Path(req.output_path)
+                if req.output_path
+                else settings.outputs_root
+                / (f"{req.sensor}_{output_timestamps[0].strftime('%Y%m%dT%H%M%SZ')}_15min.nc")
             )
             destination.parent.mkdir(parents=True, exist_ok=True)
             dataset = xr.Dataset(

@@ -10,7 +10,6 @@ import numpy as np
 
 from antara.data.ingest import INDEX_FIELDS, store
 
-
 output_dir = Path("outputs/preview-demo")
 output_dir.mkdir(parents=True, exist_ok=True)
 start = datetime(2026, 9, 10, tzinfo=UTC)
