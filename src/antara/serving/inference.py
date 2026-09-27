@@ -26,11 +26,19 @@ import cv2
 import numpy as np
 import torch
 import torch.nn as nn
+from prometheus_client import Histogram
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
 
 from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K
 
 log = logging.getLogger(__name__)
+
+INFERENCE_LATENCY = Histogram(
+    "inference_latency_seconds",
+    "Model time to synthesize one middle frame",
+    ["model_version"],
+    buckets=(0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
 
 DEFAULT_NORM_MIN_K = 180.0
 DEFAULT_NORM_MAX_K = 330.0
@@ -220,13 +228,51 @@ class AntaraInferencePipeline:
     def __init__(self, checkpoint_path: str | Path | None = None) -> None:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.device_name = str(self.device)
-        self.checkpoint_path = self._resolve_checkpoint_path(checkpoint_path)
+        # The version actually served, so responses and /health report it rather than an alias.
+        self.model_version: str | None = None
+        self.checkpoint_path = self._fetch_registry_checkpoint() or self._resolve_checkpoint_path(
+            checkpoint_path
+        )
         self.model: nn.Module
         self.backend: str
         self.latency_baseline_ms: float = 0.0
 
         self._load_model()
         self._warmup()
+
+    def _fetch_registry_checkpoint(self) -> Path | None:
+        """Download the aliased registry version's TorchScript checkpoint.
+
+        Opt-in with ANTARA_MODEL_SOURCE=registry. Any failure falls back to local discovery, so
+        an unreachable tracking server delays nothing but the model update.
+        """
+        if os.getenv("ANTARA_MODEL_SOURCE", "local") != "registry":
+            return None
+        from antara.config import get_settings
+
+        settings = get_settings()
+        try:
+            import mlflow
+            from mlflow import MlflowClient
+
+            mlflow.set_tracking_uri(settings.mlflow_tracking_uri)
+            version = MlflowClient().get_model_version_by_alias(
+                settings.model_name, settings.model_alias
+            )
+            dst = settings.outputs_root / "registry" / f"{settings.model_name}-v{version.version}"
+            path = Path(
+                mlflow.artifacts.download_artifacts(
+                    run_id=version.run_id,
+                    artifact_path="checkpoint/champion.pt",
+                    dst_path=str(dst),
+                )
+            )
+        except Exception as err:
+            log.warning("Registry model unavailable (%s); using local checkpoints", err)
+            return None
+        self.model_version = f"{settings.model_name}:v{version.version}"
+        log.info("Serving %s@%s from %s", self.model_version, settings.model_alias, path)
+        return path
 
     def _resolve_checkpoint_path(self, explicit_path: str | Path | None) -> Path | None:
         if explicit_path:
@@ -350,6 +396,11 @@ class AntaraInferencePipeline:
         pred[~valid_mask] = np.nan
 
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
+        # Recorded here so every endpoint that runs the model reports it, labelled by the
+        # version actually served; a promotion then shows as a new series in Grafana.
+        INFERENCE_LATENCY.labels(model_version=self.model_version or self.backend).observe(
+            latency_ms / 1000
+        )
 
         finite_vals = pred[np.isfinite(pred)]
         stats = {

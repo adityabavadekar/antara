@@ -355,7 +355,7 @@ def test_preview_animation_uses_index(tmp_path: Path) -> None:
     assert resp.status_code == 200
     assert resp.json()["status"] == "skeleton"
 
-    # Model info skeleton
+    # Model info reports the served model even when the registry is unreachable
     resp = client.get("/v1/model/info")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "skeleton"
+    assert resp.json()["serving"]["backend"]
