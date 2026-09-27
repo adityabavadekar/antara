@@ -78,25 +78,29 @@ triplets:
   condition_on_gap: true
 
 train:
-  arch: a1_pyramid  # a1_pyramid | a2_field | a3_advect
+  arch: gap_unet  # gap_unet is implemented; a1_pyramid | a2_field | a3_advect are planned
   seed: 42
-  epochs: 100
-  batch_size: 8
-  lr: 2.0e-4
+  epochs: 30
+  steps_per_epoch: 300
+  batch_size: 16
+  lr: 2.0e-3
   optimizer: adamw
   weight_decay: 1.0e-4
-  scheduler: cosine
-  warmup_epochs: 3
+  scheduler: onecycle
+  pct_start: 0.1
+  grad_clip_norm: 1.0
   amp: true
-  early_stop_patience: 15
+  early_stop_patience: 8
 
   loss:
-    charbonnier: 1.0
-    census: 0.1
-    flow_smoothness: 0.05
-    advect: 0.0  # A3 sweep axis; 0.0 makes A3 equivalent to A1
+    l1: 1.0
+    ssim: 0.2
+    gradient: 0.1
 
 model:
+  gap_unet:
+    width: 32
+    residual_scale: 0.25
   a1_pyramid:
     pyramid_levels: 4
     base_channels: 32
