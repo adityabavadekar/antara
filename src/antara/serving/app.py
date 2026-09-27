@@ -18,10 +18,9 @@ from typing import Any
 import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
-
-from prometheus_fastapi_instrumentator import Instrumentator
 from prometheus_client import Counter, Histogram
+from prometheus_fastapi_instrumentator import Instrumentator
+from pydantic import BaseModel, Field
 
 from antara import __version__
 from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_settings
@@ -41,18 +40,17 @@ log = logging.getLogger(__name__)
 PIXEL_ANOMALY_COUNTER = Counter(
     "invalid_bt_pixel_count",
     "Number of pixels outside the 150-350K valid brightness temperature range",
-    ["sensor"]
+    ["sensor"],
 )
 INFERENCE_LATENCY = Histogram(
-    "inference_latency_seconds",
-    "Time taken to synthesize the middle frame",
-    ["model_version"]
+    "inference_latency_seconds", "Time taken to synthesize the middle frame", ["model_version"]
 )
 
 
 # ---------------------------------------------------------------------------
 # Request Schemas
 # ---------------------------------------------------------------------------
+
 
 class DensifyPairRequest(BaseModel):
     """Payload for two-frame temporal interpolation."""
@@ -101,6 +99,7 @@ class DensifySeriesRequest(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _resolve_array(
     direct: list[list[float]] | None,
     b64: str | None,
@@ -131,6 +130,7 @@ def _resolve_array(
 # ---------------------------------------------------------------------------
 # Application Factory
 # ---------------------------------------------------------------------------
+
 
 def create_app() -> FastAPI:
     settings = get_settings()

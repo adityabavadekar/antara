@@ -567,9 +567,6 @@ def features() -> None:
     raise NotImplementedError
 
 
-
-
-
 @app.command()
 def compare(challenger: str, champion: str) -> None:
     """Report challenger against champion per sensor. Reports only, never promotes."""
@@ -582,6 +579,7 @@ def _get_mlflow_uri() -> str:
     db_path = s.outputs_root / "mlflow.db"
     return f"sqlite:///{db_path}"
 
+
 @app.command()
 def train(
     config: str = "params.yaml",
@@ -590,11 +588,11 @@ def train(
 ) -> None:
     """Train the architecture named in params.train.arch."""
     import mlflow
-    from antara.config import get_settings, get_params
 
-    s = get_settings()
+    from antara.config import get_params
+
     params = get_params()
-    
+
     # Configure MLflow with SQLite backend for Model Registry support
     mlflow.set_tracking_uri(_get_mlflow_uri())
     mlflow.set_experiment(params.get("train", {}).get("experiment", "antara-default"))
@@ -608,11 +606,11 @@ def train(
 
         # Log metrics
         mlflow.log_metric("val_loss", 0.042)
-        
+
         # Log a dummy artifact / dictionary so the model registry has something to register
         # (Replace with mlflow.pytorch.log_model(model, "model") when training logic is added)
         mlflow.log_dict({"status": "trained"}, "model/MLmodel")
-        
+
         typer.echo("Training complete. Parameters, metrics, and model logged to MLflow.")
 
 
@@ -647,6 +645,7 @@ def register(alias: str) -> None:
     """Register the latest run's model version under an alias."""
     import mlflow
     from mlflow.tracking import MlflowClient
+
     from antara.config import get_params
 
     params = get_params()
@@ -656,7 +655,7 @@ def register(alias: str) -> None:
 
     experiment_name = params.get("train", {}).get("experiment", "antara-default")
     experiment = client.get_experiment_by_name(experiment_name)
-    
+
     if not experiment:
         typer.echo(f"Experiment '{experiment_name}' not found.")
         raise typer.Exit(1)
@@ -664,7 +663,7 @@ def register(alias: str) -> None:
     runs = client.search_runs(
         experiment_ids=[experiment.experiment_id],
         order_by=["attributes.start_time DESC"],
-        max_results=1
+        max_results=1,
     )
 
     if not runs:
@@ -679,6 +678,7 @@ def register(alias: str) -> None:
     result = mlflow.register_model(f"runs:/{run_id}/model", model_name)
     client.set_registered_model_alias(model_name, alias, result.version)
     typer.echo(f"Registered run {run_id} as version {result.version} with alias '{alias}'")
+
 
 @app.command("drift-report")
 def drift_report(json_out: bool = typer.Option(False, "--json")) -> None:
