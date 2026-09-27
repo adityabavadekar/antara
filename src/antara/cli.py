@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -552,141 +553,436 @@ def eda(sensor: str | None = None, out: str | None = None, plot: bool = True) ->
             typer.echo("matplotlib not installed; install the explain extra for plots")
 
 
-@app.command()
-def validate(sensor: str) -> None:
-    """Run Pandera data contracts over one sensor's ingest index."""
-    raise NotImplementedError
+def _parse_shape(value: object) -> tuple[int, int] | None:
+    try:
+        h, w = str(value).lower().split("x")
+        return int(h), int(w)
+    except ValueError:
+        return None
 
 
 @app.command()
-def features() -> None:
-    """Repair, normalize and crop across all sensors; emit the triplet manifest.
+def validate(
+    sensor: str,
+    frames: int = typer.Option(3, help="Local frames to check pixel by pixel (newest first)"),
+    max_nan_scanlines: float = typer.Option(
+        0.01, help="Largest share of all-NaN scanlines inside the disk"
+    ),
+) -> None:
+    """Data contracts over one sensor: index statistics, grid, cadence, and a few frames.
+
+    Hard failures (exit 1): BT outside params.calibrate bounds, a changed grid, dropped
+    scanlines. Cadence gaps are warnings: archives backfill late, and gaps only cost triplets.
+    """
+    from collections import Counter
+
+    import numpy as np
+
+    from antara.config import get_params
+    from antara.data.eda import read_index
+    from antara.data.ingest import load_frame
+    from antara.data.validate import (
+        check_bt_range,
+        check_cadence,
+        check_grid_shape,
+        check_nan_scanlines,
+    )
+
+    s = get_settings()
+    params = get_params()
+    cal = params.get("calibrate") or {}
+    vmin, vmax = float(cal.get("bt_valid_min", 150.0)), float(cal.get("bt_valid_max", 350.0))
+    cadence = float(params["data"]["cadence_min"][sensor])
+    tolerance = float((params["data"].get("cadence_tolerance_min") or {}).get(sensor, 1.0))
+    folder = s.data_root / "frames" / sensor
+    rows = read_index(folder / "index.csv")
+    if not rows:
+        typer.echo(f"{sensor}: no index at {folder / 'index.csv'}; nothing to validate")
+        return
+
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    bad_range = [
+        r
+        for r in rows
+        if (np.isfinite(r["bt_min"]) and r["bt_min"] < vmin)
+        or (np.isfinite(r["bt_max"]) and r["bt_max"] > vmax)
+    ]
+    if bad_range:
+        worst = bad_range[0]
+        failures.append(
+            f"{len(bad_range)} frames with BT outside {vmin:g}..{vmax:g} K, e.g. "
+            f"{worst['path']} {worst['bt_min']:.1f}..{worst['bt_max']:.1f} K"
+        )
+    no_stats = sum(1 for r in rows if not np.isfinite(r["bt_min"]))
+    if no_stats:
+        warnings.append(f"{no_stats} rows without BT statistics")
+
+    shapes = Counter(_parse_shape(r.get("shape")) for r in rows)
+    # The established grid is the one most frames have; a minority on another grid changed.
+    expected = shapes.most_common(1)[0][0]
+    if expected is None:
+        failures.append("index has no parseable shape column")
+    else:
+        off = {k: v for k, v in shapes.items() if k != expected}
+        if off:
+            desc = ", ".join(
+                f"{v} x {'unparseable' if k is None else f'{k[0]}x{k[1]}'}" for k, v in off.items()
+            )
+            failures.append(f"grid changed: expected {expected[0]}x{expected[1]}, found {desc}")
+
+    cad = check_cadence([r["timestamp"] for r in rows], cadence, tolerance)
+    if not cad.ok:
+        warnings.append(f"cadence: {cad.reason}")
+
+    local = [r for r in reversed(rows) if r.get("path") and (folder / r["path"]).is_file()]
+    checked = 0
+    for r in local[:frames]:
+        # One full disk at a time; nothing is kept between frames.
+        bt = load_frame(folder / r["path"])
+        for result in (
+            check_bt_range(bt, vmin, vmax),
+            check_nan_scanlines(bt, max_nan_scanlines),
+            check_grid_shape(bt, expected) if expected else None,
+        ):
+            if result is not None and not result.ok:
+                failures.append(f"{r['path']}: {result.reason}")
+        del bt
+        checked += 1
+
+    typer.echo(
+        f"{sensor}: {len(rows)} indexed frames, {len(local)} local, {checked} checked pixel-wise"
+    )
+    for w in warnings:
+        typer.echo(f"WARNING {w}")
+    for f in failures:
+        typer.echo(f"FAIL {f}")
+    if failures:
+        typer.echo(f"{sensor}: {len(failures)} contract violations")
+        raise typer.Exit(1)
+    typer.echo(f"{sensor}: ok")
+
+
+def _local_frames_root(data_root: Path, sensors: list[str], shim: Path) -> Path:
+    """Present `data_root/frames/<sensor>/` in the Kaggle `antara-<sensor>-frames/` layout.
+
+    `build_frame_cache` reads `<root>/antara-<sensor>-frames/{index.csv,frames/<path>}`. The
+    shim holds an index filtered to frames present on disk (so absent granules are not warned
+    about one by one) and a `frames` symlink to the real folder; no frame is copied.
+    """
+    import csv
+
+    for sensor in sensors:
+        src = data_root / "frames" / sensor
+        index = src / "index.csv"
+        dst = shim / f"antara-{sensor}-frames"
+        if not index.is_file():
+            continue
+        dst.mkdir(parents=True, exist_ok=True)
+        link = dst / "frames"
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(src.resolve(), target_is_directory=True)
+        with index.open(newline="") as fin, (dst / "index.csv").open("w", newline="") as fout:
+            reader = csv.DictReader(fin)
+            writer = csv.DictWriter(fout, fieldnames=reader.fieldnames or [])
+            writer.writeheader()
+            for row in reader:
+                if row.get("path") and (src / row["path"]).is_file():
+                    writer.writerow(row)
+    return shim
+
+
+@app.command()
+def features(
+    input_root: str | None = typer.Option(
+        None, help="Folder of antara-<sensor>-frames datasets (Kaggle layout); default data_root"
+    ),
+    cache_dir: str | None = typer.Option(
+        None, help="Frame cache folder; default the train config's"
+    ),
+    workers: int = typer.Option(1, help="Conversion processes; each holds one full disk"),
+) -> None:
+    """Calibrate every local frame into the training cache and report triplets per split.
 
     Corpus-wide: a per-sensor normalization scale would make the comparison meaningless.
+    Reads `data_root/frames/<sensor>/` directly, or `--input-root` in the Kaggle layout.
     """
-    raise NotImplementedError
+    from antara.training.config import load_train_config
+    from antara.training.data import FrameCache, TripletIndex, build_frame_cache
+
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    s = get_settings()
+    cfg = load_train_config("features").with_overrides(
+        cache_dir=Path(cache_dir) if cache_dir else None
+    )
+    if input_root:
+        root = Path(input_root)
+    else:
+        root = _local_frames_root(s.data_root, list(cfg.sensors), cfg.cache_dir / ".inputs")
+    manifest = build_frame_cache(cfg, root, workers=workers)
+    cache = FrameCache(cfg.cache_dir)
+    index = TripletIndex(cache, cfg)
+    typer.echo(f"manifest {manifest}")
+    typer.echo(f"{'sensor':<10} {'frames':>6} {'train':>6} {'val':>6} {'test':>6}")
+    for sensor in cfg.sensors:
+        counts = {
+            split: sum(len(t) for (sn, _g), t in index.splits[split].items() if sn == sensor)
+            for split in ("train", "val", "test")
+        }
+        typer.echo(
+            f"{sensor:<10} {len(cache.timestamps(sensor)):>6} {counts['train']:>6} "
+            f"{counts['val']:>6} {counts['test']:>6}"
+        )
+    for key, n in sorted(index.counts().items()):
+        typer.echo(f"  {key} {n}")
+
+
+def _last_json(obj: dict) -> None:
+    """One JSON object on the final stdout line, which the DAGs parse."""
+    import json
+
+    typer.echo(json.dumps(obj, default=str, separators=(",", ":")))
 
 
 @app.command()
-def compare(challenger: str, champion: str) -> None:
-    """Report challenger against champion per sensor. Reports only, never promotes."""
-    raise NotImplementedError
+def compare(
+    challenger: str = typer.Option(..., help="Challenger alias"),
+    champion: str = typer.Option(..., help="Champion alias"),
+    split: str = "test",
+) -> None:
+    """Report challenger against champion per sensor and gap. Reports only, never promotes.
+
+    Uses each version's newest `eval-*` run on the split, else its training run's test
+    metrics. Exits 0 either way: moving `champion` is a human decision.
+    """
+    from antara.config import get_params
+    from antara.evaluation.scoring import compare_sides, comparison_table, side_for_alias
+    from antara.models import registry as reg
+
+    cfg = get_params().get("promote") or {}
+    metric = str(cfg.get("metric", "ssim"))
+    try:
+        c = reg.client()
+        exp = reg.experiment_id(c)
+        a = side_for_alias(c, exp, challenger, metric, split)
+        b = side_for_alias(c, exp, champion, metric, split)
+    except reg.RegistryError as exc:
+        typer.echo(f"cannot compare: {exc}")
+        raise typer.Exit(1) from exc
+    result = compare_sides(
+        a,
+        b,
+        metric,
+        require_no_sensor_regression=bool(cfg.get("require_no_sensor_regression", True)),
+        min_value=cfg.get("min_value"),
+    )
+    typer.echo(comparison_table(result))
+    _last_json(
+        {
+            "challenger_better": result["challenger_better"],
+            "regressions": result["regressions"],
+            "no_sensor_regression": result["no_sensor_regression"],
+            "metric": metric,
+            "mean": result["mean"],
+            "challenger_version": a.version,
+            "champion_version": b.version,
+        }
+    )
 
 
-# Helper function to get SQLite tracking URI
 def _get_mlflow_uri() -> str:
-    s = get_settings()
-    db_path = s.outputs_root / "mlflow.db"
-    return f"sqlite:///{db_path}"
+    return get_settings().mlflow_tracking_uri
+
+
+@app.command("build-cache")
+def build_cache(
+    input_root: str = typer.Option(..., help="Folder holding antara-<sensor>-frames datasets"),
+    cache_dir: str | None = None,
+    workers: int = 4,
+) -> None:
+    """Calibrate every frame once into the float16 training cache."""
+    from antara.training.config import load_train_config
+    from antara.training.data import build_frame_cache
+
+    cfg = load_train_config("cache").with_overrides(
+        cache_dir=Path(cache_dir) if cache_dir else None
+    )
+    typer.echo(build_frame_cache(cfg, Path(input_root), workers=workers))
 
 
 @app.command()
 def train(
-    config: str = "params.yaml",
-    smoke: bool = False,
+    run_name: str | None = typer.Option(
+        None,
+        help="MLflow run name and checkpoint folder; pass one to resume it. "
+        "Default: a fresh gap-unet-<UTC yyyymmdd-HHMM>",
+    ),
+    smoke: bool = typer.Option(False, help="Write a tiny synthetic checkpoint and exit"),
     trigger_reason: str | None = None,
+    group: str | None = typer.Option(None, help="Experiment group tag"),
+    note: str | None = typer.Option(None, help="Run description shown in MLflow"),
+    sensors: str | None = typer.Option(None, help="Comma-separated; default params.data.sensors"),
+    train_sensors: str | None = typer.Option(None, help="Train on a subset, evaluate on all"),
+    gaps: str | None = typer.Option(None, help="Comma-separated gap minutes"),
+    epochs: int | None = None,
+    steps: int | None = typer.Option(None, help="Steps per epoch"),
+    batch: int | None = None,
+    crop: int | None = None,
+    lr: float | None = None,
+    width: int | None = None,
+    loss: str | None = typer.Option(None, help="Enabled loss terms, e.g. l1,ssim"),
+    cache_dir: str | None = None,
+    baseline: bool = typer.Option(False, help="Also log the linear-blend baseline run"),
+    resume: bool = typer.Option(True, help="Continue from the run folder's last.pt if present"),
 ) -> None:
-    """Train the architecture named in params.train.arch."""
-    import mlflow
-
+    """Train GapUNet per params.yaml, tracked in MLflow; flags override params for experiments."""
     if smoke:
         from antara.models.interpolator import train_smoke_checkpoint
 
         checkpoint = Path("checkpoints/champion.pt")
         checkpoint.parent.mkdir(parents=True, exist_ok=True)
-        loss = train_smoke_checkpoint(str(checkpoint))
-        typer.echo(f"wrote smoke checkpoint: {checkpoint} (final_loss={loss:.6f})")
+        final = train_smoke_checkpoint(str(checkpoint))
+        typer.echo(f"wrote smoke checkpoint: {checkpoint} (final_loss={final:.6f})")
         return
 
-    from antara.config import get_params
+    import mlflow
 
-    params = get_params()
+    from antara.training.config import load_train_config
+    from antara.training.loop import fit
 
-    # Configure MLflow with SQLite backend for Model Registry support
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if run_name is None:
+        # Unique by default: a fixed name made every automated retrain resume the previous
+        # run's last.pt instead of training afresh.
+        from datetime import UTC, datetime
+
+        run_name = f"gap-unet-{datetime.now(UTC):%Y%m%d-%H%M}"
+    cfg = load_train_config(run_name)
+
+    def csv_of(value: str | None, cast: type = str) -> tuple | None:
+        return tuple(cast(v) for v in value.split(",")) if value else None
+
+    weights = None
+    if loss:
+        enabled = set(loss.split(","))
+        weights = {k: (v if k in enabled else 0.0) for k, v in cfg.loss_weights.items()}
+    cfg = cfg.with_overrides(
+        sensors=csv_of(sensors),
+        train_sensors=csv_of(train_sensors),
+        gaps=csv_of(gaps, int),
+        epochs=epochs,
+        steps_per_epoch=steps,
+        batch_size=batch,
+        crop_size=crop,
+        lr=lr,
+        width=width,
+        loss_weights=weights,
+        cache_dir=Path(cache_dir) if cache_dir else None,
+        group=group,
+        note=note,
+        git_sha=_git_sha(get_settings().params_path.parent),
+        log_baseline_run=baseline,
+        trigger_reason=trigger_reason,
+    )
     mlflow.set_tracking_uri(_get_mlflow_uri())
-    mlflow.set_experiment(params.get("train", {}).get("experiment", "antara-default"))
-
-    with mlflow.start_run() as run:
-        if trigger_reason:
-            mlflow.set_tag("trigger_reason", trigger_reason)
-
-        mlflow.log_params(params.get("train", {}))
-        typer.echo(f"Started training run: {run.info.run_id}")
-
-        # Log metrics
-        mlflow.log_metric("val_loss", 0.042)
-
-        # Log a dummy artifact / dictionary so the model registry has something to register
-        # (Replace with mlflow.pytorch.log_model(model, "model") when training logic is added)
-        mlflow.log_dict({"status": "trained"}, "model/MLmodel")
-
-        typer.echo("Training complete. Parameters, metrics, and model logged to MLflow.")
+    test = fit(cfg, resume=resume)
+    typer.echo({k: round(v, 4) for k, v in test.items() if k.endswith("_mean")})
 
 
 @app.command()
 def evaluate(
-    alias: str | None = None,
-    checkpoint: str | None = None,
-    split: str = "test",
+    alias: str | None = typer.Option(None, help="Registry alias to score, e.g. champion"),
+    checkpoint: str | None = typer.Option(None, help="Local TorchScript checkpoint instead"),
+    split: str = typer.Option("test", help="test or val"),
+    cache_dir: str | None = typer.Option(None, help="Frame cache; default params/config"),
 ) -> None:
-    """Score a model and log metrics to MLflow, per sensor, regime and gap duration."""
+    """Score a model per sensor and gap next to the linear blend, and log an `eval-*` run.
+
+    Scores the same fixed crops training evaluated, so an eval run is comparable with the
+    training run's test metrics. The JSON summary on the last line is what a DAG reads.
+    """
     import mlflow
+    import torch
 
+    from antara.evaluation.scoring import score_split
+    from antara.models import registry as reg
+    from antara.training.config import load_train_config
+
+    if bool(alias) == bool(checkpoint):
+        raise typer.BadParameter("pass exactly one of --alias or --checkpoint")
     mlflow.set_tracking_uri(_get_mlflow_uri())
-
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    version = None
+    trained: dict[str, str] = {}
     if alias:
-        model_uri = f"models:/antara-model@{alias}"
-        typer.echo(f"Loading model from registry: {model_uri}")
-    elif checkpoint:
-        typer.echo(f"Loading local checkpoint: {checkpoint}")
+        c = reg.client()
+        mv = reg.version_for_alias(c, alias)
+        version = f"{get_settings().model_name}:v{mv.version}"
+        path = reg.download_checkpoint(mv)
+        trained = c.get_run(reg.source_run_id(mv)).data.params
     else:
-        typer.echo("Must provide either --alias or --checkpoint.")
-        raise typer.Exit(1)
+        path = Path(str(checkpoint))
+    model = reg.load_scripted(path, device)
 
-    with mlflow.start_run(run_name=f"eval-{split}"):
-        mlflow.log_param("eval_split", split)
-        mlflow.log_metric("test_rmse", 1.05)
-        typer.echo("Evaluation metrics logged.")
+    # Score with the crop size and sensors the version was tested with, so its eval run is
+    # directly comparable with its training run's test metrics.
+    cfg = load_train_config(f"eval-{alias or path.stem}-{split}")
+    cfg = cfg.with_overrides(
+        cache_dir=Path(cache_dir) if cache_dir else None,
+        crop_size=int(trained["crop_size"]) if "crop_size" in trained else None,
+        sensors=tuple(trained["sensors"].split(",")) if trained.get("sensors") else None,
+        gaps=tuple(int(g) for g in trained["gaps"].split(",")) if trained.get("gaps") else None,
+    )
+    scored = score_split(model, cfg, split, device)
+
+    mlflow.set_experiment(cfg.experiment)
+    with mlflow.start_run(run_name=f"eval-{alias or path.stem}-{split}"):
+        mlflow.set_tags(
+            {
+                "group": reg.EVALUATION_GROUP,
+                "model": "GapUNet",
+                "alias": alias or "",
+                "model_version": version or str(path),
+                "split": split,
+                "git_sha": _git_sha(get_settings().params_path.parent),
+                "mlflow.note.content": f"Scores {version or path} on the {split} split "
+                "against the linear blend on identical crops.",
+            }
+        )
+        mlflow.log_params({f"crops_{k}": v for k, v in scored["crops"].items()})
+        mlflow.log_metrics({f"{split}/{k}": v for k, v in scored["model"].items()})
+        mlflow.log_metrics({f"{split}_baseline/{k}": v for k, v in scored["baseline"].items()})
+    m, b = scored["model"], scored["baseline"]
+    typer.echo(
+        f"{version or path} on {split}: SSIM {m['ssim_mean']:.4f} (blend {b['ssim_mean']:.4f}), "
+        f"L1 {m['l1_k_mean']:.3f} K (blend {b['l1_k_mean']:.3f} K)"
+    )
+    _last_json({"model_version": version, "split": split, "model": m, "baseline": b})
 
 
 @app.command()
-def register(alias: str) -> None:
-    """Register the latest run's model version under an alias."""
-    import mlflow
-    from mlflow.tracking import MlflowClient
+def register(
+    alias: str = typer.Option(..., help="Alias to point at the new version, e.g. challenger"),
+    run_id: str | None = typer.Option(None, help="Training run; default the latest finished one"),
+    allow_champion: bool = typer.Option(
+        False, help="Allow setting the champion alias by hand (promotion needs a human)"
+    ),
+) -> None:
+    """Register a training run's logged model and point an alias at it."""
+    from antara.models import registry as reg
 
-    from antara.config import get_params
-
-    params = get_params()
-    uri = _get_mlflow_uri()
-    mlflow.set_tracking_uri(uri)
-    client = MlflowClient(tracking_uri=uri)
-
-    experiment_name = params.get("train", {}).get("experiment", "antara-default")
-    experiment = client.get_experiment_by_name(experiment_name)
-
-    if not experiment:
-        typer.echo(f"Experiment '{experiment_name}' not found.")
-        raise typer.Exit(1)
-
-    runs = client.search_runs(
-        experiment_ids=[experiment.experiment_id],
-        order_by=["attributes.start_time DESC"],
-        max_results=1,
+    try:
+        result = reg.register(alias, run_id=run_id, allow_champion=allow_champion)
+    except reg.RegistryError as err:
+        typer.echo(str(err), err=True)
+        raise typer.Exit(1) from err
+    typer.echo(
+        f"{result['model']} v{result['version']} <- {result['alias']} "
+        f"(run {result['run_name']}{', existing version' if result['reused_version'] else ''})"
     )
-
-    if not runs:
-        typer.echo("No runs found to register.")
-        raise typer.Exit(1)
-
-    latest_run = runs[0]
-    run_id = latest_run.info.run_id
-    model_name = "antara-model"
-
-    # Register the model version and assign an alias (e.g., champion / challenger)
-    result = mlflow.register_model(f"runs:/{run_id}/model", model_name)
-    client.set_registered_model_alias(model_name, alias, result.version)
-    typer.echo(f"Registered run {run_id} as version {result.version} with alias '{alias}'")
+    _last_json(result)
 
 
 @app.command("drift-report")
@@ -695,17 +991,72 @@ def drift_report(json_out: bool = typer.Option(False, "--json")) -> None:
 
     `--json` emits one object on the last line, which the `retrain` DAG parses.
     """
-    raise NotImplementedError
+    import mlflow
+
+    from antara.evaluation.drift import drift_report as build_report
+    from antara.evaluation.drift import report_text
+
+    mlflow.set_tracking_uri(_get_mlflow_uri())
+    report = build_report()
+    if json_out:
+        _last_json(report)
+    else:
+        typer.echo(report_text(report))
 
 
 @app.command("interpolate-batch")
 def interpolate_batch(
-    date: str,
-    alias: str = "champion",
-    format: str = "nc",
+    date: str = typer.Option(..., help="UTC day, YYYY-MM-DD"),
+    alias: str = typer.Option("champion", help="Registry alias of the model"),
+    format: str = typer.Option("nc", help="Output format; only nc"),
+    sensor: str = typer.Option("insat3ds", help="Sensor to densify"),
 ) -> None:
-    """Densify one day of frames with the aliased model and write the output files."""
-    raise NotImplementedError
+    """Densify one day of local frames with the aliased model and write CF NetCDF."""
+    from datetime import date as date_type
+
+    import mlflow
+    import torch
+
+    from antara.config import get_params
+    from antara.models import registry as reg
+    from antara.models.densify import day_frames, densify_day
+
+    if format != "nc":
+        raise typer.BadParameter("only --format nc is supported")
+    params = get_params()
+    settings = get_settings()
+    day = date_type.fromisoformat(date)
+    index = settings.data_root / "frames" / sensor / "index.csv"
+    frames = day_frames(
+        index,
+        day,
+        float(params["data"]["cadence_min"][sensor]),
+        float(params["data"]["cadence_tolerance_min"][sensor]),
+    )
+    if not frames.frames:
+        typer.echo(f"no local {sensor} frames on {date} under {index.parent}", err=True)
+        raise typer.Exit(1)
+
+    mlflow.set_tracking_uri(_get_mlflow_uri())
+    c = reg.client()
+    mv = reg.version_for_alias(c, alias)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = reg.load_scripted(reg.download_checkpoint(mv), device)
+    out = settings.outputs_root / "batch" / f"{sensor}_{date}_densified.nc"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result = densify_day(
+        model,
+        frames,
+        out,
+        sensor,
+        device,
+        attrs={"model_version": f"{settings.model_name}:v{mv.version}", "alias": alias},
+    )
+    typer.echo(
+        f"{out}: {result['observed']} observed + {result['synthesized']} synthesized frames, "
+        f"{result['skipped_pairs']} pairs skipped for missing granules"
+    )
+    _last_json(result)
 
 
 @app.command("model-card")
