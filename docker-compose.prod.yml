@@ -1,0 +1,10 @@
+# Production: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`.
+# Everything binds to 127.0.0.1; nginx publishes api-antara, mlflow-antara and grafana-antara
+# over TLS. Prometheus and Postgres are reachable only inside the compose network.
+services:
+  api:
+    ports: ["127.0.0.1:8100:8000"]
+  mlflow:
+    ports: ["127.0.0.1:5100:5000"]
+  grafana:
+    ports: ["127.0.0.1:3100:3000"]
