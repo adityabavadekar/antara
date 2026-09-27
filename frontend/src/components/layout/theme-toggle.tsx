@@ -2,7 +2,7 @@
 
 import { Monitor, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -14,11 +14,9 @@ const options = [
 
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
-
-  // The server cannot know the resolved theme, so render the control only after mount to
-  // avoid marking the wrong option as current.
-  useEffect(() => setMounted(true), []);
+  // The server cannot know the resolved theme, so mark an option current only on the
+  // client (server snapshot false, client snapshot true) to avoid a wrong pressed state.
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
 
   return (
     <div
@@ -47,4 +45,8 @@ export function ThemeToggle() {
       })}
     </div>
   );
+}
+
+function noopSubscribe() {
+  return () => {};
 }
