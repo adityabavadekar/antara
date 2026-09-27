@@ -20,6 +20,9 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import Counter, Histogram
+
 from antara import __version__
 from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_settings
 from antara.serving.inference import (
@@ -31,11 +34,25 @@ from antara.serving.inference import (
 
 log = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# Global Prometheus Metrics
+# ---------------------------------------------------------------------------
+
+PIXEL_ANOMALY_COUNTER = Counter(
+    "invalid_bt_pixel_count",
+    "Number of pixels outside the 150-350K valid brightness temperature range",
+    ["sensor"]
+)
+INFERENCE_LATENCY = Histogram(
+    "inference_latency_seconds",
+    "Time taken to synthesize the middle frame",
+    ["model_version"]
+)
+
 
 # ---------------------------------------------------------------------------
 # Request Schemas
 # ---------------------------------------------------------------------------
-
 
 class DensifyPairRequest(BaseModel):
     """Payload for two-frame temporal interpolation."""
@@ -84,7 +101,6 @@ class DensifySeriesRequest(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
-
 def _resolve_array(
     direct: list[list[float]] | None,
     b64: str | None,
@@ -115,7 +131,6 @@ def _resolve_array(
 # ---------------------------------------------------------------------------
 # Application Factory
 # ---------------------------------------------------------------------------
-
 
 def create_app() -> FastAPI:
     settings = get_settings()
@@ -162,6 +177,14 @@ def create_app() -> FastAPI:
                 status_code=422,
                 detail=f"Shape mismatch: T0 {arr_t0.shape} vs T2 {arr_t2.shape}",
             )
+
+        # --- PROMETHEUS TRACKING ---
+        # Track anomalous pixels directly from NumPy arrays before inference
+        sensor_label = req.sensor or "unknown"
+        invalid_t0 = int(np.sum((arr_t0 < 150) | (arr_t0 > 350)))
+        invalid_t2 = int(np.sum((arr_t2 < 150) | (arr_t2 > 350)))
+        PIXEL_ANOMALY_COUNTER.labels(sensor=sensor_label).inc(invalid_t0 + invalid_t2)
+        # ---------------------------
 
         target: np.ndarray | None = None
         if req.t1_target is not None or req.t1_target_b64 is not None:
@@ -224,7 +247,6 @@ def create_app() -> FastAPI:
             "supported_sensors": ["goes19", "himawari9", "insat3ds", "insat3dr"],
         }
 
-    # // TODO: POST /v1/evaluate - Batch model evaluation on holdout validation triplets with per-gap SSIM/PSNR/L1
     @app.post("/v1/evaluate")
     def evaluate_skeleton() -> dict[str, Any]:
         """// TODO: Evaluate candidate checkpoint against holdout window and compute per-gap metrics."""
@@ -233,7 +255,6 @@ def create_app() -> FastAPI:
             "message": "Evaluation endpoint planned. Needs validation dataset loader.",
         }
 
-    # // TODO: POST /v1/drift/check - Real-time telemetry comparing batch BT distributions against index.csv baseline
     @app.post("/v1/drift/check")
     def drift_check_skeleton() -> dict[str, Any]:
         """// TODO: Statistical drift detection on inference payload distributions."""
@@ -242,7 +263,6 @@ def create_app() -> FastAPI:
             "message": "Drift monitoring endpoint planned. Awaiting baseline stats hook.",
         }
 
-    # // TODO: GET /v1/corpus/coverage - Per-sensor coverage spans, missing granule gap list, and triplet counts
     @app.get("/v1/corpus/coverage")
     def corpus_coverage_skeleton() -> dict[str, Any]:
         """// TODO: Return detailed temporal coverage and gap lists for frontend corpus page."""
@@ -251,7 +271,6 @@ def create_app() -> FastAPI:
             "message": "Corpus coverage endpoint planned. Reads local index.csv tables.",
         }
 
-    # // TODO: GET /v1/explain/attribution - SHAP / XAI attribution over scene statistics
     @app.get("/v1/explain/attribution")
     def explain_attribution_skeleton() -> dict[str, Any]:
         """// TODO: SHAP attribution over physical scene statistics."""
@@ -264,3 +283,6 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+# Instrument and expose the /metrics endpoint at the very end
+Instrumentator().instrument(app).expose(app)
