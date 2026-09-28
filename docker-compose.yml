@@ -25,6 +25,16 @@ services:
       ANTARA_MODEL_SOURCE: registry
       ANTARA_FRAME_CACHE_MB: ${ANTARA_FRAME_CACHE_MB:-512}
       ANTARA_CORS_ORIGIN_REGEX: ${ANTARA_CORS_ORIGIN_REGEX:-}
+      # Internal: /v1/monitoring/health queries Prometheus server-side.
+      ANTARA_PROMETHEUS_URL: ${ANTARA_PROMETHEUS_URL:-http://prometheus:9090}
+      # Browser-facing links returned by /v1/links, /v1/activity and /v1/model/info; empty = null.
+      ANTARA_MLFLOW_PUBLIC_URL: ${ANTARA_MLFLOW_PUBLIC_URL:-}
+      ANTARA_GRAFANA_PUBLIC_URL: ${ANTARA_GRAFANA_PUBLIC_URL:-}
+      ANTARA_REPO_URL: ${ANTARA_REPO_URL:-https://github.com/adityabavadekar/antara}
+      # Response cache; the API runs without it (no-op) if Redis is down.
+      ANTARA_REDIS_URL: ${ANTARA_REDIS_URL:-redis://redis:6379/0}
+      # Decoded frames persist under /outputs/frame_cache (the api-outputs volume).
+      ANTARA_FRAME_DISK_CACHE_GB: ${ANTARA_FRAME_DISK_CACHE_GB:-4}
       MLFLOW_TRACKING_URI: http://mlflow:5000
       MLFLOW_TRACKING_USERNAME: ${MLFLOW_ADMIN_USERNAME:-admin}
       MLFLOW_TRACKING_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?set MLFLOW_ADMIN_PASSWORD in .env}
@@ -35,6 +45,8 @@ services:
     depends_on:
       mlflow:
         condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test:
         - CMD
@@ -45,6 +57,24 @@ services:
       timeout: 5s
       retries: 5
       start_period: 60s
+
+  # Response cache only: no persistence, LRU-evicted, internal to the compose network. Host
+  # port 6379 belongs to another project, so local dev publishes 6380 (override file).
+  redis:
+    <<: *small
+    image: redis:7.4-alpine
+    container_name: antara-redis
+    command:
+      - redis-server
+      - --maxmemory
+      - 384mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    mem_limit: 512m
 
   prometheus:
     <<: *small

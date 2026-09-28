@@ -8,6 +8,9 @@ at call time, so tests can repoint it.
 from __future__ import annotations
 
 import bisect
+import contextlib
+import hashlib
+import logging
 import os
 import threading
 from collections import OrderedDict
@@ -20,6 +23,8 @@ import numpy as np
 
 from antara.config import get_params, get_settings
 from antara.data.eda import Gap, by_window, find_gaps, read_index
+
+log = logging.getLogger(__name__)
 
 FRAME_CACHE_SIZE = 8
 # Byte ceiling for the frame LRU. The API shares a small instance with other services, and one
@@ -273,7 +278,87 @@ def local_pairs(frames: list[Frame], cfg: SensorConfig) -> list[dict[str, Any]]:
 # and two at once (a request plus a drift reference) is what exhausts memory.
 FRAME_LOAD_LOCK = threading.RLock()
 _frame_lock = FRAME_LOAD_LOCK
-_frame_cache: OrderedDict[tuple[str, float], np.ndarray] = OrderedDict()
+_frame_cache: OrderedDict[tuple[str, int, int], np.ndarray] = OrderedDict()
+
+# Decoded frames persist on disk as float16 .npy under outputs_root/frame_cache/<sensor>/ and are
+# reopened memory-mapped, so a crop reads only its window and a restart skips the HDF5 decode.
+# float16 keeps 0.125 K steps below 256 K and 0.25 K above: under the sensors' NEdT-scale noise
+# for display and metrics, and GOES/Himawari are already stored as float16 at ingest.
+DISK_CACHE_DTYPE = np.float16
+DEFAULT_DISK_CACHE_GB = 4.0
+
+
+def disk_cache_root() -> Path:
+    return get_settings().outputs_root / "frame_cache"
+
+
+def _disk_cache_limit() -> int:
+    """Byte cap from ANTARA_FRAME_DISK_CACHE_GB (read per call); 0 disables the disk cache."""
+    try:
+        gb = float(os.getenv("ANTARA_FRAME_DISK_CACHE_GB", str(DEFAULT_DISK_CACHE_GB)))
+    except ValueError:
+        gb = DEFAULT_DISK_CACHE_GB
+    return max(0, int(gb * 1e9))
+
+
+def _disk_path(sensor: str, path: Path, st: os.stat_result) -> Path:
+    """Cache file keyed by source path + mtime + size, so a rewritten frame never hits stale."""
+    tag = f"{path.resolve()}|{st.st_mtime_ns}|{st.st_size}"
+    digest = hashlib.sha256(tag.encode()).hexdigest()[:16]
+    return disk_cache_root() / sensor / f"{path.stem}.{digest}.npy"
+
+
+def _open_disk(target: Path) -> np.ndarray | None:
+    try:
+        arr = np.load(target, mmap_mode="r", allow_pickle=False)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:  # truncated or corrupt: drop it and decode again
+        log.warning("frame cache %s unreadable (%s); re-decoding", target, exc)
+        target.unlink(missing_ok=True)
+        return None
+    with contextlib.suppress(OSError):
+        os.utime(target)  # recency for the oldest-first eviction
+    return arr
+
+
+def _write_disk(target: Path, arr: np.ndarray) -> np.ndarray | None:
+    """Write atomically (temp + rename), evict over the cap, and reopen memory-mapped."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.part")
+    try:
+        with tmp.open("wb") as fh:
+            np.save(fh, arr.astype(DISK_CACHE_DTYPE), allow_pickle=False)
+        os.replace(tmp, target)
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        log.warning("frame cache write %s failed: %s", target, exc)
+        return None
+    stem = target.name.split(".", 1)[0]
+    for old in target.parent.glob(f"{stem}.*.npy"):
+        if old != target:
+            old.unlink(missing_ok=True)
+    _evict_disk(keep=target)
+    return _open_disk(target)
+
+
+def _evict_disk(keep: Path) -> None:
+    limit = _disk_cache_limit()
+    entries = []
+    for p in disk_cache_root().glob("*/*.npy"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        entries.append((st.st_mtime, st.st_size, p))
+    total = sum(size for _, size, _ in entries)
+    for _, size, p in sorted(entries):
+        if total <= limit:
+            break
+        if p == keep:
+            continue
+        p.unlink(missing_ok=True)
+        total -= size
 
 
 def _read_pixels(sensor: str, path: Path) -> np.ndarray:
@@ -288,9 +373,19 @@ def _read_pixels(sensor: str, path: Path) -> np.ndarray:
     return arr
 
 
+def _in_memory_bytes(arrays: Any) -> int:
+    """Resident size of the LRU: memory-mapped frames live in the page cache, not here."""
+    return sum(a.nbytes for a in arrays if not isinstance(a, np.memmap))
+
+
 def load_pixels(sensor: str, path: Path) -> np.ndarray:
-    """Calibrated BT (float32, NaN off-disk) through the LRU. Treat the result as read-only."""
-    key = (str(path), path.stat().st_mtime)
+    """Calibrated BT (NaN off-disk), read-only: crop it with `crop_kelvin` before using it.
+
+    Usually a float16 memmap from the disk cache; a float32 array in memory when the disk cache
+    is disabled or unwritable. The LRU holds either, so hot frames skip even the file open.
+    """
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
     with _frame_lock:
         arr = _frame_cache.get(key)
         if arr is not None:
@@ -298,15 +393,37 @@ def load_pixels(sensor: str, path: Path) -> np.ndarray:
             return arr
         # Loading under the lock serialises decompression; that is deliberate on a small box,
         # since concurrent full-disk loads would only thrash memory.
-        arr = _read_pixels(sensor, path)
-        arr.flags.writeable = False
+        use_disk = _disk_cache_limit() > 0
+        target = _disk_path(sensor, path, st) if use_disk else None
+        cached = _open_disk(target) if target is not None else None
+        if cached is None:
+            full = _read_pixels(sensor, path)
+            cached = _write_disk(target, full) if target is not None else None
+            if cached is None:
+                full.flags.writeable = False
+                cached = full
+            del full
+        arr = cached
         _frame_cache[key] = arr
         while len(_frame_cache) > FRAME_CACHE_SIZE or (
             len(_frame_cache) > 1
-            and sum(a.nbytes for a in _frame_cache.values()) > FRAME_CACHE_MAX_BYTES
+            and _in_memory_bytes(_frame_cache.values()) > FRAME_CACHE_MAX_BYTES
         ):
             _frame_cache.popitem(last=False)
         return arr
+
+
+def crop_kelvin(arr: np.ndarray, r0: int, c0: int, size: int) -> np.ndarray:
+    """A writable float32 copy of one window; only the window is read from a memmap."""
+    return np.array(arr[r0 : r0 + size, c0 : c0 + size], dtype=np.float32, copy=True)
+
+
+def index_mtime(sensor: str) -> int | None:
+    """index.csv mtime (ns) for cache keys; None when there is no index."""
+    try:
+        return index_path(sensor).stat().st_mtime_ns
+    except OSError:
+        return None
 
 
 def clear_caches() -> None:

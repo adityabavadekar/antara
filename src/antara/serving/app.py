@@ -232,9 +232,13 @@ def create_app() -> FastAPI:
 
     from antara.serving.routes_corpus import router as corpus_router
     from antara.serving.routes_ops import router as ops_router
+    from antara.serving.routes_platform import router as platform_router
+    from antara.serving.routes_upload import router as upload_router
 
     app.include_router(corpus_router)
+    app.include_router(upload_router)
     app.include_router(ops_router)
+    app.include_router(platform_router)
 
     # -----------------------------------------------------------------------
     # Implemented Endpoints

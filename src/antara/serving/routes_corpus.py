@@ -6,19 +6,32 @@ Coverage uses the full index; anything that needs pixels only uses rows whose fi
 
 from __future__ import annotations
 
+import tempfile
 import time
-from datetime import timedelta
-from typing import Any
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from io import BytesIO
+from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from antara.config import get_settings
-from antara.serving import corpus
+from antara.serving import cache, corpus, scoring
 from antara.serving.corpus import Frame, SensorConfig, iso
-from antara.serving.inference import b64_to_array, compute_metrics, pipeline
-from antara.serving.render import quantize_bt, render_error, render_thermal
+from antara.serving.inference import b64_to_array, pipeline
+from antara.serving.render import (
+    nearest_palette_index,
+    palette_image,
+    quantize_bt,
+    render_error,
+    render_ssim,
+    render_thermal,
+)
 from antara.serving.telemetry import record_inference
 
 router = APIRouter(tags=["corpus"])
@@ -81,7 +94,7 @@ def _crop(
     shape = (int(arr.shape[0]), int(arr.shape[1]))
     r0, c0, s = corpus.crop_window(shape, size, center)
     info = {"row": r0, "col": c0, "size": s, "frame_shape": list(shape)}
-    return arr[r0 : r0 + s, c0 : c0 + s].copy(), info
+    return corpus.crop_kelvin(arr, r0, c0, s), info
 
 
 def _crop_at(sensor: str, frame: Frame, crop: dict[str, Any]) -> np.ndarray:
@@ -92,43 +105,81 @@ def _crop_at(sensor: str, frame: Frame, crop: dict[str, Any]) -> np.ndarray:
             status_code=409,
             detail=f"{iso(frame.t)} has shape {list(arr.shape)}, expected {crop['frame_shape']}",
         )
-    r0, c0, s = crop["row"], crop["col"], crop["size"]
-    return arr[r0 : r0 + s, c0 : c0 + s].copy()
+    return corpus.crop_kelvin(arr, crop["row"], crop["col"], crop["size"])
 
 
-def _synthesize(sensor: str, t0: np.ndarray, t2: np.ndarray) -> tuple[np.ndarray, dict[str, Any]]:
+def _synthesize(
+    sensor: str | None, t0: np.ndarray, t2: np.ndarray
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Run the served model; `sensor=None` (an upload of unknown origin) skips live telemetry."""
     try:
         result = pipeline.synthesize(t0, t2, time_step=0.5)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Synthesis failed: {exc}") from exc
     syn = result["synthesized"]
     pred = b64_to_array(syn["b64"], tuple(syn["shape"])).copy()
-    record_inference(sensor, pred)
+    if sensor is not None:
+        record_inference(sensor, pred)
     return pred, result
 
 
-def _metrics(pred: np.ndarray, truth: np.ndarray) -> dict[str, float] | None:
-    """`compute_metrics` definitions, renamed to the contract keys, plus RMSE on the same mask."""
-    mask = np.isfinite(pred) & np.isfinite(truth)
-    if not np.any(mask):
-        return None
-    m = compute_metrics(pred, truth)
-    rmse = float(np.sqrt(np.mean((pred[mask] - truth[mask]) ** 2)))
+def _metrics(pred: np.ndarray, truth: np.ndarray) -> dict[str, Any] | None:
+    """The contract's metric block (see `scoring.score`); None without a shared valid pixel."""
+    return scoring.score(pred, truth)
+
+
+def interpolation_payload(
+    sensor: str | None,
+    a0: np.ndarray,
+    a2: np.ndarray,
+    truth: np.ndarray | None,
+    include_arrays: bool,
+) -> dict[str, Any]:
+    """Model + blend on one crop: images, optional arrays, metrics, stats and latency.
+
+    Shared by the indexed and upload endpoints, so both answer the same shape.
+    """
+    pred, result = _synthesize(sensor, a0, a2)
+    blend = 0.5 * (a0 + a2)
+    abs_err = np.abs(pred - truth) if truth is not None else None
+    ssim_px = scoring.ssim_map(pred, truth) if truth is not None else None
+    stats = result["synthesized"]["stats"]
     return {
-        "l1_k": m["l1_kelvin"],
-        "rmse_k": round(rmse, 3),
-        "psnr": m["psnr"],
-        "ssim": m["ssim"],
-        "max_error_k": m["max_error_kelvin"],
+        "images": {
+            "t0": render_thermal(a0, MAX_IMAGE_SIDE),
+            "t1_pred": render_thermal(pred, MAX_IMAGE_SIDE),
+            "t1_truth": render_thermal(truth, MAX_IMAGE_SIDE) if truth is not None else None,
+            "t2": render_thermal(a2, MAX_IMAGE_SIDE),
+            "abs_error": render_error(abs_err, MAX_IMAGE_SIDE) if abs_err is not None else None,
+            "ssim_map": render_ssim(ssim_px, MAX_IMAGE_SIDE) if ssim_px is not None else None,
+        },
+        "arrays": {
+            "t0": quantize_bt(a0, MAX_IMAGE_SIDE),
+            "t1_pred": quantize_bt(pred, MAX_IMAGE_SIDE),
+            "t1_truth": quantize_bt(truth, MAX_IMAGE_SIDE) if truth is not None else None,
+            "t2": quantize_bt(a2, MAX_IMAGE_SIDE),
+        }
+        if include_arrays
+        else None,
+        "metrics": {
+            "model": _metrics(pred, truth) if truth is not None else None,
+            "blend": _metrics(blend, truth) if truth is not None else None,
+        },
+        "stats": {
+            "t1_pred": {k: stats.get(k) for k in ("bt_min", "bt_max", "bt_mean", "nan_fraction")}
+        },
+        "latency_ms": result["latency_ms"],
+        "backend": pipeline.backend,
+        "model_version": model_version(),
     }
 
 
-def _model_version() -> str:
+def model_version() -> str:
     s = get_settings()
     return pipeline.model_version or f"{s.model_name}:{s.model_alias}"
 
 
-def _parse_center(value: str | None) -> tuple[int, int] | None:
+def parse_center(value: str | None) -> tuple[int, int] | None:
     if value is None or value == "":
         return None
     try:
@@ -143,8 +194,7 @@ def _parse_center(value: str | None) -> tuple[int, int] | None:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/v1/corpus/coverage")
-def coverage() -> dict[str, Any]:
+def _coverage() -> dict[str, Any]:
     names = corpus.sensors()
     if not names:
         return {"available": False, "reason": "params.yaml lists no data.sensors", "sensors": []}
@@ -158,8 +208,7 @@ def coverage() -> dict[str, Any]:
     return {"available": True, "sensors": out}
 
 
-@router.get("/v1/frames/{sensor}")
-def list_frames(sensor: str, limit: int = Query(200, ge=1, le=MAX_FRAMES_LIMIT)) -> dict[str, Any]:
+def _list_frames(sensor: str, limit: int) -> dict[str, Any]:
     cfg = _config(sensor)
     base: dict[str, Any] = {"sensor": sensor, "cadence_min": corpus.minutes(cfg.cadence_min)}
     frames = corpus.load_frames(sensor)
@@ -191,9 +240,20 @@ class IndexedInterpolateRequest(BaseModel):
     )
 
 
-@router.post("/v1/interpolate/indexed")
-def interpolate_indexed(req: IndexedInterpolateRequest) -> dict[str, Any]:
-    start = time.perf_counter()
+@dataclass
+class _Triplet:
+    """Resolved indexed triplet, cropped: T0, T2, optional truth, and their times."""
+
+    f0: Frame
+    f2: Frame
+    t1: datetime
+    a0: np.ndarray
+    a2: np.ndarray
+    truth: np.ndarray | None
+    crop: dict[str, Any]
+
+
+def _resolve_triplet(req: IndexedInterpolateRequest) -> _Triplet:
     cfg = _config(req.sensor)
     _check_size(req.size)
     if req.gap_min <= 0:
@@ -234,60 +294,122 @@ def interpolate_indexed(req: IndexedInterpolateRequest) -> dict[str, Any]:
     a0, crop = _crop(req.sensor, f0, req.size, center)
     a2 = _crop_at(req.sensor, f2, crop)
     truth = _crop_at(req.sensor, f1, crop) if f1 is not None else None
+    return _Triplet(f0, f2, f1.t if f1 is not None else t1, a0, a2, truth, crop)
 
-    pred, result = _synthesize(req.sensor, a0, a2)
-    blend = 0.5 * (a0 + a2)
 
-    abs_err = np.abs(pred - truth) if truth is not None else None
-    stats = result["synthesized"]["stats"]
+def _interpolate_indexed(req: IndexedInterpolateRequest) -> dict[str, Any]:
+    start = time.perf_counter()
+    tr = _resolve_triplet(req)
+    payload = interpolation_payload(req.sensor, tr.a0, tr.a2, tr.truth, req.include_arrays)
     return {
         "sensor": req.sensor,
-        "t0": iso(f0.t),
-        "t1": iso(f1.t if f1 is not None else t1),
-        "t2": iso(f2.t),
+        "source": "index",
+        "t0": iso(tr.f0.t),
+        "t1": iso(tr.t1),
+        "t2": iso(tr.f2.t),
         "gap_min": req.gap_min,
-        "crop": crop,
-        "images": {
-            "t0": render_thermal(a0, MAX_IMAGE_SIDE),
-            "t1_pred": render_thermal(pred, MAX_IMAGE_SIDE),
-            "t1_truth": render_thermal(truth, MAX_IMAGE_SIDE) if truth is not None else None,
-            "t2": render_thermal(a2, MAX_IMAGE_SIDE),
-            "abs_error": render_error(abs_err, MAX_IMAGE_SIDE) if abs_err is not None else None,
-        },
-        "arrays": {
-            "t0": quantize_bt(a0, MAX_IMAGE_SIDE),
-            "t1_pred": quantize_bt(pred, MAX_IMAGE_SIDE),
-            "t1_truth": quantize_bt(truth, MAX_IMAGE_SIDE) if truth is not None else None,
-            "t2": quantize_bt(a2, MAX_IMAGE_SIDE),
-        }
-        if req.include_arrays
-        else None,
-        "metrics": {
-            "model": _metrics(pred, truth) if truth is not None else None,
-            "blend": _metrics(blend, truth) if truth is not None else None,
-        },
-        "stats": {
-            "t1_pred": {k: stats.get(k) for k in ("bt_min", "bt_max", "bt_mean", "nan_fraction")}
-        },
-        "latency_ms": result["latency_ms"],
+        "crop": tr.crop,
+        **payload,
         "total_ms": round((time.perf_counter() - start) * 1000, 1),
-        "backend": pipeline.backend,
-        "model_version": _model_version(),
     }
 
 
-@router.get("/v1/timeline/{sensor}")
-def timeline(
-    sensor: str,
-    start: str | None = None,
-    count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
-    size: int = DEFAULT_TIMELINE_CROP,
-    center: str | None = None,
-) -> dict[str, Any]:
-    t_start = time.perf_counter()
+def compact_time(t: datetime) -> str:
+    """Filename-safe UTC stamp, e.g. 20260909T164500Z."""
+    return corpus.parse_time(iso(t)).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _crop_attrs(crop: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "crop_row": crop["row"],
+        "crop_col": crop["col"],
+        "crop_size": crop["size"],
+        "frame_shape": "x".join(str(x) for x in crop["frame_shape"]),
+    }
+
+
+def _interpolate_export(req: IndexedInterpolateRequest) -> bytes:
+    """The indexed interpolation as a CF NetCDF on the crop grid, packed for the cache."""
+    from antara.data.netcdf import write_fields
+
+    tr = _resolve_triplet(req)
+    pred, _ = _synthesize(req.sensor, tr.a0, tr.a2)
+    fields: dict[str, tuple[np.ndarray, str]] = {
+        "t0": (tr.a0, f"observed brightness temperature at T0 ({iso(tr.f0.t)})"),
+        "t1_pred": (pred, f"synthesized brightness temperature at T1 ({iso(tr.t1)})"),
+    }
+    if tr.truth is not None:
+        fields["t1_truth"] = (tr.truth, f"observed brightness temperature at T1 ({iso(tr.t1)})")
+    fields["t2"] = (tr.a2, f"observed brightness temperature at T2 ({iso(tr.f2.t)})")
+    name = f"antara_{req.sensor}_{compact_time(tr.t1)}.nc"
+    with tempfile.TemporaryDirectory(prefix="antara-export-") as tmp:
+        path = write_fields(
+            Path(tmp) / name,
+            fields,
+            req.sensor,
+            title=f"Antara {req.sensor} interpolated frame",
+            origin=(tr.crop["row"], tr.crop["col"]),
+            attrs={
+                "model_version": model_version(),
+                "backend": pipeline.backend,
+                "t0": iso(tr.f0.t),
+                "t1": iso(tr.t1),
+                "t2": iso(tr.f2.t),
+                "gap_min": req.gap_min,
+                **_crop_attrs(tr.crop),
+            },
+        )
+        content = path.read_bytes()
+    return cache.pack_attachment(name, "application/x-netcdf", content)
+
+
+# ---------------------------------------------------------------------------
+# Timeline (densified sequence) and its exports
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _Densified:
+    """Frames are yielded one at a time by `frames()`; the rest fills in as they are."""
+
+    sensor: str
+    cfg: SensorConfig
+    chosen: list[Frame]
+    size: int
+    center: tuple[int, int] | None
+    crop: dict[str, Any] | None = None
+    skipped: list[dict[str, Any]] = field(default_factory=list)
+    model_ms: float = 0.0
+
+    def frames(self) -> Iterator[tuple[datetime, Literal["native", "interpolated"], np.ndarray]]:
+        """(t, kind, crop) in time order; only the previous native crop is kept alive."""
+        prev: tuple[Frame, np.ndarray] | None = None
+        for f in self.chosen:
+            if self.crop is None:
+                arr, self.crop = _crop(self.sensor, f, self.size, self.center)
+            else:
+                arr = _crop_at(self.sensor, f, self.crop)
+            if prev is not None:
+                f0, a0 = prev
+                gap = (f.t - f0.t).total_seconds() / 60
+                if abs(gap - self.cfg.cadence_min) <= self.cfg.tolerance_min:
+                    pred, result = _synthesize(self.sensor, a0, arr)
+                    self.model_ms += result["latency_ms"]
+                    yield f0.t + (f.t - f0.t) / 2, "interpolated", pred
+                else:
+                    self.skipped.append(
+                        {"t0": iso(f0.t), "t2": iso(f.t), "reason": f"gap {gap:.0f} min"}
+                    )
+            yield f.t, "native", arr
+            prev = (f, arr)
+
+
+def _densify(
+    sensor: str, start: str | None, count: int, size: int, center: str | None
+) -> _Densified:
     cfg = _config(sensor)
     _check_size(size)
-    ctr = _parse_center(center)
+    ctr = parse_center(center)
     local = _local_frames(sensor)
     if not local:
         raise HTTPException(status_code=404, detail=f"No local {sensor} frames on disk")
@@ -305,44 +427,277 @@ def timeline(
                 f"{iso(local[-1].t)}",
             )
         chosen = local[first : first + count]
+    return _Densified(sensor, cfg, chosen, size, ctr)
 
-    crop: dict[str, Any] | None = None
-    out: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
-    model_ms = 0.0
-    prev: tuple[Frame, np.ndarray] | None = None
-    for f in chosen:
-        if crop is None:
-            arr, crop = _crop(sensor, f, size, ctr)
-        else:
-            arr = _crop_at(sensor, f, crop)
-        if prev is not None:
-            f0, a0 = prev
-            gap = (f.t - f0.t).total_seconds() / 60
-            if abs(gap - cfg.cadence_min) <= cfg.tolerance_min:
-                pred, result = _synthesize(sensor, a0, arr)
-                model_ms += result["latency_ms"]
-                out.append(
-                    {
-                        "t": iso(f0.t + (f.t - f0.t) / 2),
-                        "kind": "interpolated",
-                        "image": render_thermal(pred),
-                    }
-                )
-            else:
-                skipped.append({"t0": iso(f0.t), "t2": iso(f.t), "reason": f"gap {gap:.0f} min"})
-        out.append({"t": iso(f.t), "kind": "native", "image": render_thermal(arr)})
-        prev = (f, arr)
 
+def _timeline(
+    sensor: str, start: str | None, count: int, size: int, center: str | None
+) -> dict[str, Any]:
+    t_start = time.perf_counter()
+    d = _densify(sensor, start, count, size, center)
+    out = [{"t": iso(t), "kind": kind, "image": render_thermal(arr)} for t, kind, arr in d.frames()]
     return {
         "sensor": sensor,
-        "cadence_min": corpus.minutes(cfg.cadence_min),
-        "densified_cadence_min": corpus.minutes(cfg.cadence_min / 2),
-        "crop": crop,
+        "cadence_min": corpus.minutes(d.cfg.cadence_min),
+        "densified_cadence_min": corpus.minutes(d.cfg.cadence_min / 2),
+        "crop": d.crop,
         "frames": out,
-        "skipped_pairs": skipped,
+        "skipped_pairs": d.skipped,
         "latency_ms": round((time.perf_counter() - t_start) * 1000, 1),
-        "model_ms": round(model_ms, 1),
+        "model_ms": round(d.model_ms, 1),
         "backend": pipeline.backend,
-        "model_version": _model_version(),
+        "model_version": model_version(),
     }
+
+
+GIF_FRAME_MS = 500
+_LABEL_NATIVE_RGB = (255, 255, 255)
+_LABEL_INTERP_RGB = (70, 200, 255)
+_LABEL_BG_RGB = (8, 4, 4)
+
+
+def _gif_frame(arr: np.ndarray, t: datetime, kind: str) -> Any:
+    """Thermal palette frame with its UTC time burned in; interpolated frames say so."""
+    from PIL import ImageDraw, ImageFont
+
+    img = palette_image(arr, max_side=MAX_IMAGE_SIDE)
+    # GIF has no alpha here: palette slot 0 (NaN, off-disk space) stays black.
+    draw = ImageDraw.Draw(img)
+    try:  # Pillow >= 10.1 with FreeType: a scalable font, legible at any crop size
+        font: Any = ImageFont.load_default(size=max(11, img.width // 30))
+    except (TypeError, ImportError, OSError):
+        font = ImageFont.load_default()
+    label = corpus.parse_time(iso(t)).strftime("%Y-%m-%d %H:%M UTC")
+    if kind == "interpolated":
+        label += "  INTERPOLATED"
+    _, _, x1, y1 = draw.textbbox((4, 4), label, font=font)
+    draw.rectangle((0, 0, x1 + 4, y1 + 4), fill=nearest_palette_index("thermal", _LABEL_BG_RGB))
+    colour = _LABEL_INTERP_RGB if kind == "interpolated" else _LABEL_NATIVE_RGB
+    draw.text((4, 4), label, font=font, fill=nearest_palette_index("thermal", colour))
+    if kind == "interpolated":
+        # A border too, so the marker survives a thumbnail where the text does not.
+        w, h = img.size
+        draw.rectangle(
+            (0, 0, w - 1, h - 1), outline=nearest_palette_index("thermal", colour), width=2
+        )
+    return img
+
+
+def _timeline_export(
+    sensor: str, format: str, start: str | None, count: int, size: int, center: str | None
+) -> bytes:
+    """The densified sequence as an animated GIF or a CF NetCDF, packed for the cache."""
+    d = _densify(sensor, start, count, size, center)
+    stamp = compact_time(d.chosen[0].t)
+    if format == "gif":
+        images = [_gif_frame(arr, t, kind) for t, kind, arr in d.frames()]
+        buf = BytesIO()
+        images[0].save(
+            buf,
+            format="GIF",
+            save_all=True,
+            append_images=images[1:],
+            duration=GIF_FRAME_MS,
+            loop=0,
+            optimize=False,
+        )
+        return cache.pack_attachment(
+            f"antara_{sensor}_{stamp}_timeline.gif", "image/gif", buf.getvalue()
+        )
+
+    from antara.data.netcdf import DensifiedNetCDF
+
+    name = f"antara_{sensor}_{stamp}_timeline.nc"
+    with tempfile.TemporaryDirectory(prefix="antara-export-") as tmp:
+        writer: DensifiedNetCDF | None = None
+        try:
+            for t, kind, arr in d.frames():
+                if writer is None:
+                    assert d.crop is not None
+                    writer = DensifiedNetCDF(
+                        Path(tmp) / name,
+                        (int(arr.shape[0]), int(arr.shape[1])),
+                        sensor,
+                        title=f"Antara {sensor} densified sequence",
+                        origin=(d.crop["row"], d.crop["col"]),
+                        attrs={
+                            "model_version": model_version(),
+                            "backend": pipeline.backend,
+                            "cadence_min": d.cfg.cadence_min,
+                            "densified_cadence_min": d.cfg.cadence_min / 2,
+                            **_crop_attrs(d.crop),
+                        },
+                    )
+                writer.append(t, arr, synthesized=kind == "interpolated")
+        except BaseException:
+            if writer is not None:
+                writer.close(keep=False)
+            raise
+        assert writer is not None
+        if d.skipped:
+            writer._ds.skipped_pairs = "; ".join(
+                f"{p['t0']}..{p['t2']} ({p['reason']})" for p in d.skipped
+            )
+        path = writer.close()
+        content = path.read_bytes()
+    return cache.pack_attachment(name, "application/x-netcdf", content)
+
+
+# ---------------------------------------------------------------------------
+# Routes, through the response cache
+#
+# Keys hold everything the answer depends on: request parameters, the served model version and
+# the sensor's index.csv mtime (plus the data root, so two corpora never share entries).
+# ---------------------------------------------------------------------------
+
+CORPUS_TTL_S = 600
+INFERENCE_TTL_S = 3600
+
+
+def served_version() -> str:
+    """What actually produced a prediction: the registry version, else the backend name."""
+    return pipeline.model_version or pipeline.backend
+
+
+def _data_key(*sensors: str) -> dict[str, Any]:
+    return {
+        "root": str(get_settings().data_root),
+        "index_mtime": {s: corpus.index_mtime(s) for s in sensors},
+    }
+
+
+def _canonical_time(value: str | None) -> str | None:
+    """Equivalent spellings of one instant share a cache entry; bad input stays as given."""
+    if value is None:
+        return None
+    try:
+        return iso(corpus.parse_time(value))
+    except ValueError:
+        return value
+
+
+def _cached_attachment(
+    request: Request | None, kind: str, params: dict[str, Any], compute: Any, private: bool
+) -> Response:
+    packed, key, status = cache.cached_body(kind, params, INFERENCE_TTL_S, compute)
+    return cache.attachment_response(
+        request, packed, key, cache.PRIVATE_LONG if private else None, status
+    )
+
+
+@router.get("/v1/corpus/coverage", response_model=None)
+def coverage(request: Request) -> Response:
+    names = corpus.sensors()
+    return cache.json_response(
+        request,
+        "coverage",
+        {"sensors": names, **_data_key(*names)},
+        CORPUS_TTL_S,
+        _coverage,
+        cache.PUBLIC_SHORT,
+    )
+
+
+@router.get("/v1/frames/{sensor}", response_model=None)
+def list_frames(
+    request: Request, sensor: str, limit: int = Query(200, ge=1, le=MAX_FRAMES_LIMIT)
+) -> Response:
+    _config(sensor)
+    return cache.json_response(
+        request,
+        "frames",
+        {"sensor": sensor, "limit": limit, **_data_key(sensor)},
+        CORPUS_TTL_S,
+        lambda: _list_frames(sensor, limit),
+        cache.PUBLIC_SHORT,
+    )
+
+
+def _indexed_key(req: IndexedInterpolateRequest) -> dict[str, Any]:
+    return {
+        **req.model_dump(),
+        "t0": _canonical_time(req.t0),
+        "model": served_version(),
+        **_data_key(req.sensor),
+    }
+
+
+@router.post("/v1/interpolate/indexed", response_model=None)
+def interpolate_indexed(req: IndexedInterpolateRequest) -> Response:
+    _config(req.sensor)
+    return cache.json_response(
+        None, "interpolate", _indexed_key(req), INFERENCE_TTL_S, lambda: _interpolate_indexed(req)
+    )
+
+
+@router.post(
+    "/v1/interpolate/export",
+    response_class=Response,
+    responses={200: {"content": {"application/x-netcdf": {}}}},
+)
+def interpolate_export(req: IndexedInterpolateRequest) -> Response:
+    """The indexed interpolation as a CF NetCDF on the crop grid."""
+    _config(req.sensor)
+    return _cached_attachment(
+        None, "export_nc", _indexed_key(req), lambda: _interpolate_export(req), private=False
+    )
+
+
+def _timeline_key(
+    sensor: str, start: str | None, count: int, size: int, center: str | None
+) -> dict[str, Any]:
+    return {
+        "sensor": sensor,
+        "start": _canonical_time(start),
+        "count": count,
+        "size": size,
+        "center": center,
+        "model": served_version(),
+        **_data_key(sensor),
+    }
+
+
+@router.get("/v1/timeline/{sensor}", response_model=None)
+def timeline(
+    request: Request,
+    sensor: str,
+    start: str | None = None,
+    count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
+    size: int = DEFAULT_TIMELINE_CROP,
+    center: str | None = None,
+) -> Response:
+    _config(sensor)
+    return cache.json_response(
+        request,
+        "timeline",
+        _timeline_key(sensor, start, count, size, center),
+        INFERENCE_TTL_S,
+        lambda: _timeline(sensor, start, count, size, center),
+        cache.PRIVATE_LONG,
+        etag_from_body=False,
+    )
+
+
+@router.get(
+    "/v1/timeline/{sensor}/export",
+    response_class=Response,
+    responses={200: {"content": {"image/gif": {}, "application/x-netcdf": {}}}},
+)
+def timeline_export(
+    request: Request,
+    sensor: str,
+    format: Literal["gif", "nc"] = "gif",
+    start: str | None = None,
+    count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
+    size: int = DEFAULT_TIMELINE_CROP,
+    center: str | None = None,
+) -> Response:
+    """The densified sequence as an animated GIF or a CF NetCDF with a `synthesized` flag."""
+    _config(sensor)
+    return _cached_attachment(
+        request,
+        f"export_{format}",
+        {**_timeline_key(sensor, start, count, size, center), "format": format},
+        lambda: _timeline_export(sensor, format, start, count, size, center),
+        private=True,
+    )

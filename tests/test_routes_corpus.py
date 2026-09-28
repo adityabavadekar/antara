@@ -17,7 +17,7 @@ from PIL import Image
 
 from antara.config import get_params, get_settings
 from antara.data.ingest import store
-from antara.serving import corpus, telemetry
+from antara.serving import cache, corpus, telemetry
 from antara.serving.render import render_png
 from antara.serving.routes_corpus import router
 
@@ -108,14 +108,19 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         w.writerows(rows)
 
     monkeypatch.setenv("ANTARA_DATA_ROOT", str(tmp_path))
+    # The decoded-frame disk cache lands under outputs_root; keep it inside the test's tmp.
+    monkeypatch.setenv("ANTARA_OUTPUTS_ROOT", str(tmp_path / "outputs"))
+    monkeypatch.delenv("ANTARA_REDIS_URL", raising=False)
     get_settings.cache_clear()
     get_params.cache_clear()
     corpus.clear_caches()
+    cache.reset()
     telemetry.clear()
     yield tmp_path
     get_settings.cache_clear()
     get_params.cache_clear()
     corpus.clear_caches()
+    cache.reset()
     telemetry.clear()
 
 

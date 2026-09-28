@@ -8,6 +8,7 @@ Two fixed colormaps, each a 256-entry RGB lookup table interpolated from a few c
   overshooting tops stand out against the white anvils instead of saturating.
 - `error` is for absolute errors (0..15 K by convention): black -> purple -> magenta ->
   orange -> pale yellow, an inferno-like ramp where zero error disappears into the background.
+- `error_r` is `error` reversed, for per-pixel SSIM (0..1): low similarity is bright.
 
 NaN (off-disk space, missing truth) renders fully transparent.
 """
@@ -26,7 +27,11 @@ THERMAL_VMAX_K = 330.0
 ERROR_VMIN_K = 0.0
 ERROR_VMAX_K = 15.0
 
-Cmap = Literal["thermal", "error"]
+SSIM_VMIN = 0.0
+SSIM_VMAX = 1.0
+
+# `error_r` is `error` reversed, for scores where low is bad (SSIM): low renders bright.
+Cmap = Literal["thermal", "error", "error_r"]
 
 # (position in 0..1 of the LUT, RGB). For `thermal`, position 0 is the COLD end (vmin).
 _THERMAL_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
@@ -62,6 +67,7 @@ LUTS: dict[str, np.ndarray] = {
     "thermal": build_lut(_THERMAL_POINTS),
     "error": build_lut(_ERROR_POINTS),
 }
+LUTS["error_r"] = LUTS["error"][::-1].copy()
 
 
 def _indices(a: np.ndarray, vmin: float, vmax: float) -> np.ndarray:
@@ -121,6 +127,30 @@ def downscale(arr: np.ndarray, max_side: int) -> np.ndarray:
     return out
 
 
+def palette_image(
+    arr: np.ndarray,
+    vmin: float = THERMAL_VMIN_K,
+    vmax: float = THERMAL_VMAX_K,
+    cmap: Cmap = "thermal",
+    max_side: int | None = None,
+) -> Image.Image:
+    """8-bit palette image of the field; slot 0 is NaN (black in the palette, transparent in PNGs)."""
+    if cmap not in LUTS:
+        raise ValueError(f"unknown colormap {cmap!r}")
+    a = _as_2d(arr)
+    if max_side is not None:
+        a = downscale(a, max_side)
+    img = Image.fromarray(_indices(a, vmin, vmax), mode="P")
+    img.putpalette(_palette(cmap))
+    return img
+
+
+def nearest_palette_index(cmap: Cmap, rgb: tuple[int, int, int]) -> int:
+    """Palette slot (1..255) whose colour is closest to `rgb`, for drawing on palette images."""
+    pal = np.asarray(_palette(cmap), dtype=np.int32).reshape(256, 3)[1:]
+    return 1 + int(np.argmin(((pal - np.asarray(rgb)) ** 2).sum(axis=1)))
+
+
 def render_png(
     arr: np.ndarray,
     vmin: float = THERMAL_VMIN_K,
@@ -134,13 +164,7 @@ def render_png(
     data of RGBA, so it encodes ~4x faster and ships smaller, with no visible loss (the LUT
     has 256 entries anyway).
     """
-    if cmap not in LUTS:
-        raise ValueError(f"unknown colormap {cmap!r}")
-    a = _as_2d(arr)
-    if max_side is not None:
-        a = downscale(a, max_side)
-    img = Image.fromarray(_indices(a, vmin, vmax), mode="P")
-    img.putpalette(_palette(cmap))
+    img = palette_image(arr, vmin, vmax, cmap, max_side)
     buf = BytesIO()
     img.save(buf, format="PNG", transparency=0, compress_level=3)
     return {
@@ -158,6 +182,11 @@ def render_thermal(arr: np.ndarray, max_side: int | None = None) -> dict[str, An
 
 def render_error(arr: np.ndarray, max_side: int | None = None) -> dict[str, Any]:
     return render_png(arr, ERROR_VMIN_K, ERROR_VMAX_K, "error", max_side)
+
+
+def render_ssim(arr: np.ndarray, max_side: int | None = None) -> dict[str, Any]:
+    """Per-pixel SSIM over 0..1 with the reversed error ramp, so poorly matched areas glow."""
+    return render_png(arr, SSIM_VMIN, SSIM_VMAX, "error_r", max_side)
 
 
 def quantize_bt(arr: np.ndarray, max_side: int | None = None) -> dict[str, Any]:

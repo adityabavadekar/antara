@@ -17,13 +17,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from antara import monitoring
 from antara.config import get_params, get_settings
 from antara.data.eda import read_index
-from antara.serving import registry, telemetry
+from antara.serving import cache, registry, telemetry
 
 log = logging.getLogger(__name__)
 
@@ -513,19 +514,46 @@ def _serving() -> dict[str, Any] | None:
     }
 
 
-@router.get("/v1/model/info")
-def model_info() -> dict[str, Any]:
+@router.get("/v1/model/info", response_model=None)
+def model_info(request: Request) -> Response:
+    # The MLflow part is cached (L1 + Redis) inside `registry`; here only validators are added,
+    # so an MLflow outage is never pinned for longer than the registry's failure TTL.
+    return cache.json_response(
+        request, "model_info", _settings_key(), 0, _model_info, cache.PUBLIC_SHORT
+    )
+
+
+def _settings_key() -> dict[str, Any]:
+    s = get_settings()
+    return {
+        "uri": s.mlflow_tracking_uri,
+        "experiment": s.mlflow_experiment,
+        "model": s.model_name,
+        "alias": s.model_alias,
+        "public": s.mlflow_public_url,
+    }
+
+
+def _model_info() -> dict[str, Any]:
+    from antara.serving.model_card import build_card
+
     settings = get_settings()
     reg = registry.model_registry()
+    rec = reg.get("registry") or {}
     return {
         "available": True,
         "name": settings.model_name,
         "alias": settings.model_alias,
         "serving": _serving(),
         **reg,
+        "card": build_card(reg),
+        "mlflow_run_url": registry.run_url(rec.get("experiment_id"), rec.get("run_id")),
+        "mlflow_model_url": registry.model_version_url(settings.model_name, rec.get("version")),
     }
 
 
-@router.get("/v1/evaluation/runs")
-def evaluation_runs() -> dict[str, Any]:
-    return registry.evaluation_runs()
+@router.get("/v1/evaluation/runs", response_model=None)
+def evaluation_runs(request: Request) -> Response:
+    return cache.json_response(
+        request, "evaluation_runs", _settings_key(), 0, registry.evaluation_runs, cache.PUBLIC_SHORT
+    )

@@ -126,6 +126,23 @@ class Settings(BaseSettings):
 
     api_base_url: str = Field(default="http://127.0.0.1:8000")
 
+    # Browser-facing links the API hands to the frontend (env ANTARA_MLFLOW_PUBLIC_URL, ...).
+    # Unset or empty means "not published", and the API answers null rather than guessing.
+    mlflow_public_url: str | None = None
+    grafana_public_url: str | None = None
+    repo_url: str = "https://github.com/adityabavadekar/antara"
+    # Internal only: the API queries it server-side for /v1/monitoring/health.
+    prometheus_url: str | None = None
+    # Response cache (env ANTARA_REDIS_URL); unset means no caching, never an error.
+    redis_url: str | None = None
+
+
+def public_url(value: str | None) -> str | None:
+    """A configured URL without its trailing slash, or None when unset or blank."""
+    if value is None or not value.strip():
+        return None
+    return value.strip().rstrip("/")
+
 
 @lru_cache
 def get_settings() -> Settings:

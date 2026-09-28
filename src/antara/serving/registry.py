@@ -16,7 +16,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from antara.config import get_settings
+from antara.config import get_settings, public_url
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +76,13 @@ def clear_cache() -> None:
 
 
 def _cached(key: tuple, fn: Callable[[], Any]) -> Any:
-    """Return `fn()` cached per key. `RegistryUnavailableError` is cached too, as a failure."""
+    """Return `fn()` cached per key. `RegistryUnavailableError` is cached too, as a failure.
+
+    Two layers: this process's dict (L1), then Redis (L2, successes only), so answers survive
+    an API restart and a failure is never shared beyond the process that saw it.
+    """
+    from antara.serving import cache
+
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(key)
@@ -85,9 +91,16 @@ def _cached(key: tuple, fn: Callable[[], Any]) -> Any:
             if isinstance(value, RegistryUnavailableError):
                 raise value
             return value
+    redis_key = cache.make_key("mlflow", {"query": list(key)})
+    found, stored = cache.get_json("mlflow", redis_key)
+    if found and isinstance(stored, dict) and "v" in stored:
+        with _cache_lock:
+            _cache[key] = (time.monotonic() + CACHE_TTL_S, stored["v"])
+        return stored["v"]
     try:
         value = fn()
         ttl = CACHE_TTL_S
+        cache.set_json("mlflow", redis_key, {"v": value}, CACHE_TTL_S)
     except RegistryUnavailableError as exc:
         value, ttl = exc, FAILURE_TTL_S
     except Exception as exc:  # anything MLflow or the network throws
@@ -326,6 +339,7 @@ def model_registry() -> dict[str, Any]:
         tags = dict(run.data.tags) if run is not None else {}
         registry = {
             "version": str(mv.version),
+            "experiment_id": run.info.experiment_id if run is not None else None,
             "run_id": mv.run_id,
             "run_name": run.info.run_name if run is not None else None,
             "created": iso_ms(mv.creation_timestamp),
@@ -344,3 +358,126 @@ def model_registry() -> dict[str, Any]:
         return _cached(_key("model_registry"), fetch)
     except RegistryUnavailableError as exc:
         return {"registry": None, "registry_reason": str(exc), "versions": [], "lineage": None}
+
+
+# --------------------------------------------------------------------------- activity
+
+ACTIVITY_MAX_RUNS = 200
+_RUN_STATUS = {"FINISHED": "ok", "FAILED": "failed", "RUNNING": "running", "KILLED": "failed"}
+_RUN_VERB = {
+    "FINISHED": "finished",
+    "FAILED": "failed",
+    "RUNNING": "running",
+    "KILLED": "killed",
+    "SCHEDULED": "scheduled",
+}
+
+
+def _iso_z(ms: int | None) -> str | None:
+    t = iso_ms(ms)
+    return t.replace("+00:00", "Z") if t else None
+
+
+def run_url(experiment_id: str | None, run_id: str | None) -> str | None:
+    base = public_url(get_settings().mlflow_public_url)
+    if base is None or not experiment_id or not run_id:
+        return None
+    return f"{base}/#/experiments/{experiment_id}/runs/{run_id}"
+
+
+def model_version_url(name: str, version: str | None) -> str | None:
+    base = public_url(get_settings().mlflow_public_url)
+    if base is None or not version:
+        return None
+    return f"{base}/#/models/{name}/versions/{version}"
+
+
+def _fmt(x: float | None, nd: int = 3) -> str | None:
+    return None if x is None else f"{x:.{nd}f}"
+
+
+def _activity_items() -> list[dict[str, Any]]:
+    """Runs, model versions and current aliases, newest first (uncached)."""
+    settings = get_settings()
+    client = _client()
+    exp_id = _experiment_id(client)
+    runs = client.search_runs(
+        [exp_id], max_results=ACTIVITY_MAX_RUNS, order_by=["attributes.start_time DESC"]
+    )
+    names: dict[str, str] = {}
+    items: list[dict[str, Any]] = []
+    for run in runs:
+        info, tags, metrics = run.info, run.data.tags, run.data.metrics
+        names[info.run_id] = info.run_name
+        status = str(info.status)
+        ended = status in ("FINISHED", "FAILED", "KILLED") and info.end_time
+        t = info.end_time if ended else info.start_time
+        detail = []
+        if (ssim := metrics.get("test/ssim_mean")) is not None:
+            detail.append(f"test SSIM {_fmt(ssim)}")
+        if tags.get("group"):
+            detail.append(f"group {tags['group']}")
+        if status == "RUNNING" and (ep := tags.get("best_epoch")):
+            detail.append(f"best epoch so far {ep}")
+        items.append(
+            {
+                "t": _iso_z(t),
+                "kind": "run",
+                "title": f"{info.run_name or info.run_id[:8]} {_RUN_VERB.get(status, status.lower())}",
+                "detail": " · ".join(detail) or None,
+                "status": _RUN_STATUS.get(status, "info"),
+                "link": run_url(exp_id, info.run_id),
+            }
+        )
+
+    name = settings.model_name
+    try:
+        model = client.get_registered_model(name)
+    except Exception as exc:
+        if _is_not_found(exc):
+            return _sorted(items)
+        raise
+    mvs = client.search_model_versions(f"name='{name}'", max_results=MAX_VERSIONS)
+    by_version = {str(mv.version): mv for mv in mvs}
+    for mv in mvs:
+        run_name = names.get(mv.run_id)
+        items.append(
+            {
+                "t": _iso_z(mv.creation_timestamp),
+                "kind": "model_version",
+                "title": f"{name} v{mv.version} registered",
+                "detail": f"from run {run_name or (mv.run_id or '')[:8] or 'unknown'}",
+                "status": "info",
+                "link": model_version_url(name, str(mv.version)),
+            }
+        )
+    for alias, version in sorted((getattr(model, "aliases", None) or {}).items()):
+        mv = by_version.get(str(version))
+        # MLflow records no time for an alias move; the version's last update is the closest
+        # recorded moment, and the detail says so.
+        stamp = getattr(mv, "last_updated_timestamp", None) if mv is not None else None
+        items.append(
+            {
+                "t": _iso_z(stamp),
+                "kind": "alias",
+                "title": f"@{alias} → v{version}",
+                "detail": "current alias (MLflow does not record when it moved; time is the "
+                "version's last update)",
+                "status": "info",
+                "link": model_version_url(name, str(version)),
+            }
+        )
+    return _sorted(items)
+
+
+def _sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(items, key=lambda i: i["t"] or "", reverse=True)
+
+
+def activity(limit: int = 20) -> dict[str, Any]:
+    """Newest-first feed of MLflow runs, registered versions and current aliases."""
+    try:
+        items = _cached((*_key("activity"), get_settings().mlflow_public_url), _activity_items)
+    except RegistryUnavailableError as exc:
+        return {"available": False, "reason": str(exc), "items": []}
+    return {"available": True, "items": items[:limit]}
