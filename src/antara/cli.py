@@ -589,6 +589,15 @@ def train(
     """Train the architecture named in params.train.arch."""
     import mlflow
 
+    if smoke:
+        from antara.models.interpolator import train_smoke_checkpoint
+
+        checkpoint = Path("checkpoints/champion.pt")
+        checkpoint.parent.mkdir(parents=True, exist_ok=True)
+        loss = train_smoke_checkpoint(str(checkpoint))
+        typer.echo(f"wrote smoke checkpoint: {checkpoint} (final_loss={loss:.6f})")
+        return
+
     from antara.config import get_params
 
     params = get_params()

@@ -13,11 +13,16 @@ Endpoint Skeletons:
 from __future__ import annotations
 
 import logging
+from datetime import datetime
+from io import BytesIO
+from itertools import pairwise
+from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from prometheus_client import Counter, Histogram
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
@@ -27,6 +32,7 @@ from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_settings
 from antara.serving.inference import (
     DEFAULT_NORM_MAX_K,
     DEFAULT_NORM_MIN_K,
+    array_to_b64,
     b64_to_array,
     pipeline,
 )
@@ -70,15 +76,17 @@ class DensifyPairRequest(BaseModel):
         default=0.5, ge=0.01, le=0.99, description="Normalized interpolation time in (0, 1)"
     )
     gap_min: int | None = Field(
-        default=None, description="Physical scan gap in minutes (e.g., 20, 30, 60)"
+        default=None, ge=1, description="Physical scan gap in minutes (e.g., 20, 40, 60)"
     )
+    t0_timestamp: datetime | None = Field(default=None, description="UTC timestamp for T0")
+    t2_timestamp: datetime | None = Field(default=None, description="UTC timestamp for T2")
     sensor: str | None = Field(
         default=None, description="Sensor name (e.g., goes19, himawari9, insat3ds, insat3dr)"
     )
 
 
 class DensifySeriesRequest(BaseModel):
-    """Skeleton schema for multi-frame time series densification."""
+    """Payload for multi-frame sequence densification."""
 
     frames: list[list[list[float]]] | None = Field(
         default=None, description="List of 2D frames in Kelvin"
@@ -89,10 +97,15 @@ class DensifySeriesRequest(BaseModel):
     shape: list[int] | None = Field(
         default=None, description="[height, width] required when using base64 inputs"
     )
+    timestamps: list[datetime] | None = Field(
+        default=None, description="UTC timestamps for the input frames"
+    )
     sensor: str = Field(default="insat3ds", description="Satellite sensor identifier")
     export_netcdf: bool = Field(
         default=False, description="Whether to export CF-compliant NetCDF (.nc)"
     )
+    output_path: str | None = Field(default=None, description="Optional NetCDF output path")
+    index_path: str | None = Field(default=None, description="Index.csv used for frame lookup")
 
 
 # ---------------------------------------------------------------------------
@@ -125,6 +138,50 @@ def _resolve_array(
                 status_code=422, detail=f"Failed to decode base64 for '{name}': {exc}"
             ) from exc
     raise HTTPException(status_code=422, detail=f"Either '{name}' or '{name}_b64' must be provided")
+
+
+def _validate_bt_input(arr: np.ndarray, name: str) -> None:
+    if np.isinf(arr).any():
+        raise HTTPException(status_code=422, detail=f"'{name}' contains infinite values")
+    finite_values = arr[np.isfinite(arr)]
+    if finite_values.size == 0:
+        raise HTTPException(status_code=422, detail=f"'{name}' contains no finite BT values")
+    if (
+        float(np.min(finite_values)) < BT_PHYSICAL_MIN_K
+        or float(np.max(finite_values)) > BT_PHYSICAL_MAX_K
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"'{name}' BT values must be within {BT_PHYSICAL_MIN_K:.0f}-{BT_PHYSICAL_MAX_K:.0f} K"
+            ),
+        )
+
+
+def _resolve_gap_min(req: DensifyPairRequest) -> int | None:
+    if (req.t0_timestamp is None) != (req.t2_timestamp is None):
+        raise HTTPException(
+            status_code=422,
+            detail="Both 't0_timestamp' and 't2_timestamp' are required together",
+        )
+    if req.t0_timestamp is None or req.t2_timestamp is None:
+        return req.gap_min
+
+    delta_minutes = (req.t2_timestamp - req.t0_timestamp).total_seconds() / 60.0
+    if delta_minutes <= 0:
+        raise HTTPException(status_code=422, detail="'t2_timestamp' must be after 't0_timestamp'")
+    if delta_minutes != int(delta_minutes):
+        raise HTTPException(
+            status_code=422, detail="Frame timestamps must be an integer number of minutes apart"
+        )
+
+    resolved_gap = int(delta_minutes)
+    if req.gap_min is not None and req.gap_min != resolved_gap:
+        raise HTTPException(
+            status_code=422,
+            detail=f"'gap_min' {req.gap_min} does not match timestamp gap {resolved_gap}",
+        )
+    return resolved_gap
 
 
 # ---------------------------------------------------------------------------
@@ -171,6 +228,9 @@ def create_app() -> FastAPI:
         """Synthesize intermediate thermal-IR frame between T0 and T2."""
         arr_t0 = _resolve_array(req.t0, req.t0_b64, req.shape, "t0")
         arr_t2 = _resolve_array(req.t2, req.t2_b64, req.shape, "t2")
+        _validate_bt_input(arr_t0, "t0")
+        _validate_bt_input(arr_t2, "t2")
+        resolved_gap = _resolve_gap_min(req)
 
         if arr_t0.shape != arr_t2.shape:
             raise HTTPException(
@@ -203,7 +263,8 @@ def create_app() -> FastAPI:
                 target=target,
             )
             result["sensor"] = req.sensor
-            result["gap_min"] = req.gap_min
+            result["gap_min"] = resolved_gap
+            result["model_version"] = f"{settings.model_name}:{settings.model_alias}"
             return result
         except Exception as exc:
             log.exception("Pair synthesis error")
@@ -213,19 +274,229 @@ def create_app() -> FastAPI:
     # Skeleton Endpoints (Stubs for planned pipeline capabilities)
     # -----------------------------------------------------------------------
 
+    @app.post("/batch/densify")
     @app.post("/v1/densify/series")
-    def densify_series_skeleton(req: DensifySeriesRequest) -> dict[str, Any]:
-        """Skeleton for batch 24h multi-frame sequence densification."""
-        return {
-            "status": "skeleton",
-            "message": "Sequence densification endpoint planned. Awaiting batch worker integration.",
-            "sensor": req.sensor,
-            "requested_export_netcdf": req.export_netcdf,
-        }
+    def densify_series_skeleton(req: DensifySeriesRequest, request: Request) -> dict[str, Any]:
+        """Densify consecutive 30-minute frames to a 15-minute sequence."""
+        strict_batch = request.url.path == "/batch/densify"
+        if req.frames is None and req.frames_b64 is None and req.index_path is None:
+            if strict_batch:
+                raise HTTPException(
+                    status_code=422,
+                    detail="'frames', 'frames_b64', or 'index_path' is required for a 24-hour batch",
+                )
+            return {
+                "status": "skeleton",
+                "message": "Sequence densification endpoint planned. Awaiting batch worker integration.",
+                "sensor": req.sensor,
+                "requested_export_netcdf": req.export_netcdf,
+            }
+        if req.index_path is not None and (req.frames is not None or req.frames_b64 is not None):
+            raise HTTPException(
+                status_code=422, detail="Use either inline frames or 'index_path', not both"
+            )
+        timestamps = req.timestamps
+        if timestamps is None and req.index_path is not None:
+            from antara.data.ingest import read_index
 
-    @app.get("/v1/visualize/preview")
-    def visualize_preview_skeleton(sensor: str = "insat3ds") -> dict[str, Any]:
-        """Skeleton for multi-frame animation preview."""
+            index_file = Path(req.index_path)
+            indexed_rows = [
+                row
+                for row in read_index(index_file).values()
+                if row.get("sensor") == req.sensor and row.get("timestamp")
+            ]
+            indexed_rows.sort(key=lambda row: row["timestamp"])
+            timestamps = [datetime.fromisoformat(row["timestamp"]) for row in indexed_rows]
+        if timestamps is None:
+            raise HTTPException(
+                status_code=422, detail="'timestamps' are required for inline frames"
+            )
+        requested_count = len(req.frames or req.frames_b64 or timestamps)
+        if len(timestamps) != requested_count:
+            raise HTTPException(
+                status_code=422, detail="'timestamps' must match the input frame count"
+            )
+        if len(timestamps) < 2:
+            raise HTTPException(status_code=422, detail="At least two input frames are required")
+        if strict_batch:
+            if req.sensor not in {"insat3ds", "insat3dr"}:
+                raise HTTPException(
+                    status_code=422, detail="'/batch/densify' accepts INSAT sensors only"
+                )
+            if len(timestamps) != 49:
+                raise HTTPException(
+                    status_code=422,
+                    detail="A 24-hour 30-minute batch requires exactly 49 input frames",
+                )
+            span_minutes = (timestamps[-1] - timestamps[0]).total_seconds() / 60.0
+            if span_minutes != 1440.0:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Input timestamps must span exactly 24 hours",
+                )
+
+        frames: list[np.ndarray] = []
+        if req.index_path is not None:
+            from antara.data.ingest import load_frame, read_index
+
+            index_file = Path(req.index_path)
+            rows = read_index(index_file)
+            by_timestamp = {
+                datetime.fromisoformat(row["timestamp"]): row
+                for row in rows.values()
+                if row.get("sensor") == req.sensor and row.get("timestamp")
+            }
+            for timestamp in timestamps:
+                row = by_timestamp.get(timestamp)
+                if row is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=f"No indexed frame for {req.sensor} at {timestamp.isoformat()}",
+                    )
+                frames.append(load_frame(index_file.parent / row["path"]))
+        elif req.frames is not None:
+            frames = [
+                _resolve_array(frame, None, None, f"frames[{i}]")
+                for i, frame in enumerate(req.frames)
+            ]
+        else:
+            if not req.shape or len(req.shape) != 2:
+                raise HTTPException(status_code=422, detail="'shape' is required for base64 frames")
+            frames = [
+                _resolve_array(None, encoded, req.shape, f"frames_b64[{i}]")
+                for i, encoded in enumerate(req.frames_b64 or [])
+            ]
+
+        first_shape = frames[0].shape
+        if any(frame.shape != first_shape for frame in frames[1:]):
+            raise HTTPException(status_code=422, detail="All input frames must have the same shape")
+        for i, frame in enumerate(frames):
+            _validate_bt_input(frame, f"frames[{i}]")
+
+        input_gaps = [
+            (later - earlier).total_seconds() / 60.0 for earlier, later in pairwise(timestamps)
+        ]
+        if any(gap != 30.0 for gap in input_gaps):
+            raise HTTPException(
+                status_code=422, detail="Input timestamps must be consecutive at 30-minute cadence"
+            )
+
+        output_frames: list[np.ndarray] = [frames[0]]
+        output_timestamps: list[datetime] = [timestamps[0]]
+        for index, (left, right) in enumerate(pairwise(frames)):
+            result = pipeline.synthesize(left, right, time_step=0.5)
+            output_frames.append(b64_to_array(result["synthesized"]["b64"], first_shape))
+            output_frames.append(right)
+            output_timestamps.extend(
+                [
+                    timestamps[index] + (timestamps[index + 1] - timestamps[index]) / 2,
+                    timestamps[index + 1],
+                ]
+            )
+
+        response: dict[str, Any] = {
+            "status": "ok",
+            "sensor": req.sensor,
+            "frame_count": len(output_frames),
+            "cadence_min": 15,
+            "requested_gap_min": 30,
+            "timestamps": output_timestamps,
+            "frames_b64": [array_to_b64(frame) for frame in output_frames],
+            "shape": list(first_shape),
+            "model_version": f"{settings.model_name}:{settings.model_alias}",
+        }
+        if req.export_netcdf or strict_batch:
+            import xarray as xr
+
+            destination = (
+                Path(req.output_path)
+                if req.output_path
+                else settings.outputs_root
+                / (f"{req.sensor}_{output_timestamps[0].strftime('%Y%m%dT%H%M%SZ')}_15min.nc")
+            )
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            dataset = xr.Dataset(
+                {
+                    "brightness_temperature": (
+                        ("time", "y", "x"),
+                        np.stack(output_frames),
+                        {"standard_name": "brightness_temperature", "units": "K"},
+                    )
+                },
+                coords={
+                    "time": [timestamp.replace(tzinfo=None) for timestamp in output_timestamps],
+                    "y": ("y", np.arange(first_shape[0]), {"axis": "Y", "units": "1"}),
+                    "x": ("x", np.arange(first_shape[1]), {"axis": "X", "units": "1"}),
+                },
+                attrs={
+                    "Conventions": "CF-1.10",
+                    "featureType": "timeSeries",
+                    "title": "Antara INSAT brightness-temperature temporal densification",
+                    "sensor": req.sensor,
+                },
+            )
+            dataset.to_netcdf(destination)
+            response["netcdf_path"] = str(destination)
+            if strict_batch:
+                response.pop("frames_b64")
+        return response
+
+    @app.get("/v1/visualize/preview", response_model=None)
+    @app.get("/preview/animation", response_model=None)
+    def visualize_preview_skeleton(
+        sensor: str = "insat3ds",
+        index_path: str | None = None,
+        limit: int = 3,
+        format: str = "gif",
+    ) -> dict[str, Any] | StreamingResponse:
+        """Render indexed frames as a GIF or PNG preview."""
+        if index_path is not None:
+            from antara.data.ingest import load_frame, read_index
+
+            if limit < 1 or limit > 60:
+                raise HTTPException(status_code=422, detail="'limit' must be between 1 and 60")
+            if format not in {"gif", "png"}:
+                raise HTTPException(status_code=422, detail="'format' must be 'gif' or 'png'")
+            index_file = Path(index_path)
+            rows = [
+                row
+                for row in read_index(index_file).values()
+                if row.get("sensor") == sensor and row.get("timestamp")
+            ]
+            rows.sort(key=lambda row: row["timestamp"])
+            if not rows:
+                raise HTTPException(status_code=404, detail=f"No indexed frames found for {sensor}")
+
+            from PIL import Image
+
+            images: list[Image.Image] = []
+            for row in rows[:limit]:
+                frame = load_frame(index_file.parent / row["path"])
+                finite = np.isfinite(frame)
+                normalized = np.zeros(frame.shape, dtype=np.uint8)
+                normalized[finite] = np.clip(
+                    (frame[finite] - BT_PHYSICAL_MIN_K)
+                    / (BT_PHYSICAL_MAX_K - BT_PHYSICAL_MIN_K)
+                    * 255.0,
+                    0,
+                    255,
+                ).astype(np.uint8)
+                images.append(Image.fromarray(normalized, mode="L"))
+
+            payload = BytesIO()
+            if format == "gif":
+                images[0].save(
+                    payload,
+                    format="GIF",
+                    save_all=True,
+                    append_images=images[1:],
+                    duration=500,
+                    loop=0,
+                )
+            else:
+                images[0].save(payload, format="PNG")
+            payload.seek(0)
+            return StreamingResponse(payload, media_type=f"image/{format}")
         return {
             "status": "skeleton",
             "message": "Visual preview stream endpoint planned.",

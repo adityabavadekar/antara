@@ -45,3 +45,43 @@ jobs:
         run: task setup-orchestrate
 
       - run: task check
+  docker:
+    name: Docker build and smoke test
+    runs-on: ubuntu-latest
+    needs: check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t antara-api:ci .
+
+      - name: Start container
+        run: |
+          docker run -d \
+            --name antara-api-ci \
+            -p 8000:8000 \
+            antara-api:ci
+
+      - name: Wait for API
+        run: |
+          for i in {1..30}; do
+            if curl --fail --silent http://localhost:8000/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs antara-api-ci
+          exit 1
+
+      - name: Interpolation smoke test
+        run: |
+          curl --fail \
+            -X POST \
+            http://localhost:8000/interpolate \
+            -H "Content-Type: application/json" \
+            -d '{"t0":[[270,270],[270,270]],"t2":[[280,280],[280,280]]}'
+
+      - name: Container logs
+        if: always()
+        run: docker logs antara-api-ci
