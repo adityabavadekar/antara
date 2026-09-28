@@ -30,3 +30,39 @@ export type Health = {
   model_loaded: boolean;
   model_alias: string;
 };
+
+export interface InterpolateRequest {
+  date: string;
+  sensor: string;
+  alias?: string;
+}
+
+export interface InterpolateResponse {
+  status: string;
+  sensor: string;
+  date: string;
+  requested_gap_min: number;
+  model_version: string;
+  bt_min_kelvin: number;
+  bt_max_kelvin: number;
+  valid_bt_range: boolean;
+}
+
+export function requestInterpolation(payload: InterpolateRequest): Promise<InterpolateResponse> {
+  return api<InterpolateResponse>("/api/v1/inference/interpolate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface DriftReport {
+  new_frames_count: number;
+  days_since_last_run: number;
+  trigger_retrain: boolean;
+  trigger_reason?: string;
+}
+
+export function fetchDriftReport(sensor: string = "goes19"): Promise<DriftReport> {
+  return api<DriftReport>(`/api/v1/monitoring/drift/${sensor}`);
+}
