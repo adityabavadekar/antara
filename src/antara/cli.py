@@ -577,7 +577,17 @@ def train(
 
     `trigger_reason` becomes an MLflow tag, so the registry records why an automated run ran.
     """
-    raise NotImplementedError
+    if not smoke:
+        raise NotImplementedError(
+            "corpus training is not implemented yet; use --smoke to create a local checkpoint"
+        )
+
+    from antara.models.interpolator import train_smoke_checkpoint
+
+    checkpoint = Path("checkpoints/champion.pt")
+    checkpoint.parent.mkdir(parents=True, exist_ok=True)
+    loss = train_smoke_checkpoint(str(checkpoint))
+    typer.echo(f"wrote smoke checkpoint: {checkpoint} (final_loss={loss:.6f})")
 
 
 @app.command()
