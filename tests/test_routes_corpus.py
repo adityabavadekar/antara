@@ -1,5 +1,3 @@
-"""Router A (corpus, frames, indexed inference, timeline) against a synthetic data root."""
-
 from __future__ import annotations
 
 import base64
@@ -133,9 +131,6 @@ def client(data_root: Path) -> TestClient:
 
 def _decode(img: dict) -> np.ndarray:
     return np.asarray(Image.open(BytesIO(base64.b64decode(img["png_b64"]))).convert("RGBA"))
-
-
-# ---------------------------------------------------------------------------
 
 
 def test_coverage_counts(client: TestClient) -> None:

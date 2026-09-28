@@ -1,17 +1,4 @@
-"""PNG rendering of brightness-temperature fields, numpy + Pillow only.
-
-Two fixed colormaps, each a 256-entry RGB lookup table interpolated from a few control points:
-
-- `thermal` follows the meteorological IR convention: warm surfaces dark, cold cloud tops
-  bright. Going from warm to cold: near-black (330 K) -> dark red -> red -> orange -> yellow
-  -> white (~210 K, deep convective tops) -> cyan -> blue at the very cold end (180 K), so
-  overshooting tops stand out against the white anvils instead of saturating.
-- `error` is for absolute errors (0..15 K by convention): black -> purple -> magenta ->
-  orange -> pale yellow, an inferno-like ramp where zero error disappears into the background.
-- `error_r` is `error` reversed, for per-pixel SSIM (0..1): low similarity is bright.
-
-NaN (off-disk space, missing truth) renders fully transparent.
-"""
+"""PNG rendering of BT fields with fixed colormaps; NaN renders transparent."""
 
 from __future__ import annotations
 
@@ -34,7 +21,7 @@ SSIM_VMAX = 1.0
 Cmap = Literal["thermal", "error", "error_r"]
 
 # (position in 0..1 of the LUT, RGB). For `thermal`, position 0 is the COLD end (vmin).
-_THERMAL_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
+THERMAL_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
     (0.00, (30, 50, 190)),  # 180 K  blue: coldest overshooting tops
     (0.10, (70, 200, 255)),  # 195 K  cyan
     (0.20, (255, 255, 255)),  # 210 K  white: deep convective anvils
@@ -45,7 +32,7 @@ _THERMAL_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
     (1.00, (8, 4, 4)),  # 330 K  near black: hottest land
 )
 
-_ERROR_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
+ERROR_POINTS: tuple[tuple[float, tuple[int, int, int]], ...] = (
     (0.00, (0, 0, 4)),
     (0.25, (80, 18, 123)),
     (0.50, (182, 54, 121)),
@@ -63,9 +50,15 @@ def build_lut(points: tuple[tuple[float, tuple[int, int, int]], ...]) -> np.ndar
     return np.round(lut).astype(np.uint8)
 
 
+# Served by GET /v1/config so the web canvas matches the server PNGs.
+CONTROL_POINTS: dict[str, tuple[tuple[float, tuple[int, int, int]], ...]] = {
+    "thermal": THERMAL_POINTS,
+    "error": ERROR_POINTS,
+}
+
 LUTS: dict[str, np.ndarray] = {
-    "thermal": build_lut(_THERMAL_POINTS),
-    "error": build_lut(_ERROR_POINTS),
+    "thermal": build_lut(THERMAL_POINTS),
+    "error": build_lut(ERROR_POINTS),
 }
 LUTS["error_r"] = LUTS["error"][::-1].copy()
 
@@ -158,12 +151,7 @@ def render_png(
     cmap: Cmap = "thermal",
     max_side: int | None = None,
 ) -> dict[str, Any]:
-    """The contract's IMG object: base64 PNG plus its pixel size and colour range.
-
-    Written as an 8-bit palette PNG with a transparent slot 0 for NaN: a quarter of the pixel
-    data of RGBA, so it encodes ~4x faster and ships smaller, with no visible loss (the LUT
-    has 256 entries anyway).
-    """
+    """Base64 8-bit palette PNG (slot 0 is transparent NaN): ~4x faster than RGBA, no visible loss."""
     img = palette_image(arr, vmin, vmax, cmap, max_side)
     buf = BytesIO()
     img.save(buf, format="PNG", transparency=0, compress_level=3)
@@ -190,11 +178,7 @@ def render_ssim(arr: np.ndarray, max_side: int | None = None) -> dict[str, Any]:
 
 
 def quantize_bt(arr: np.ndarray, max_side: int | None = None) -> dict[str, Any]:
-    """BT as 8-bit codes for client-side colormaps and pixel probes.
-
-    Code 0 is NaN; 1..255 span THERMAL_VMIN_K..THERMAL_VMAX_K, about 0.59 K per step, which is
-    finer than a display needs and a quarter of float32's size.
-    """
+    """8-bit BT codes for client colormaps: 0 is NaN, 1..255 span the thermal range (~0.59 K/step)."""
     a = _as_2d(np.asarray(arr, dtype=np.float32))
     if max_side is not None:
         a = downscale(a, max_side)

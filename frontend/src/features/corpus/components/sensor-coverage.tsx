@@ -1,10 +1,13 @@
 import { Panel } from "@/components/layout/panel";
 import type { SensorCoverage } from "@/lib/api";
-import { fmtInt, fmtMinutes, fmtPct, fmtTime, sensorLabel } from "@/lib/format";
+import { getConfig, getSensorLabel } from "@/lib/config";
+import { fmtInt, fmtMinutes, fmtPct, fmtTime } from "@/lib/format";
 import { SeriesChart } from "@/features/corpus/components/series-chart";
 
 /** Scene statistics over the sensor's span, with index gaps shaded, and the gap list. */
-export function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
+export async function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
+  const sensorLabel = await getSensorLabel();
+  const cloudK = (await getConfig())?.cloud_threshold_k;
   const gaps = [...s.gaps].sort((a, b) => b.minutes - a.minutes);
   const series = s.series ?? [];
 
@@ -18,7 +21,7 @@ export function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
         </span>
       }
     >
-      <div className="space-y-4 p-4">
+      <div className="space-y-4 px-4 pb-4">
         {series.length ? (
           <>
             <SeriesChart
@@ -29,7 +32,7 @@ export function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
               digits={1}
             />
             <SeriesChart
-              label="Cloud fraction (BT < 240 K)"
+              label={`Cloud fraction (BT < ${cloudK} K)`}
               points={series.map((p) => ({
                 t: p.t,
                 v: p.cloud_fraction_240k === null ? null : p.cloud_fraction_240k * 100,
@@ -41,11 +44,11 @@ export function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
             />
             <p className="flex items-center gap-2 text-xs text-ink-muted">
               <span aria-hidden className="inline-block h-3 w-4 bg-error/15" />
-              Shaded spans are gaps in the index. Hover or focus a chart and use arrow keys to read values.
+              Index gap
             </p>
           </>
         ) : (
-          <p className="text-sm text-ink-muted">No per-frame statistics in the index for this sensor.</p>
+          <p className="text-sm text-ink-muted">No per-frame statistics</p>
         )}
       </div>
       <details className="group border-t border-rule">
@@ -77,7 +80,7 @@ export function SensorCoveragePanel({ s }: { s: SensorCoverage }) {
             </table>
           </div>
         ) : (
-          <p className="border-t border-rule px-4 py-2.5 text-sm text-ink-muted">No gaps: every expected frame is indexed.</p>
+          <p className="border-t border-rule px-4 py-2.5 text-sm text-ink-muted">No gaps</p>
         )}
       </details>
     </Panel>

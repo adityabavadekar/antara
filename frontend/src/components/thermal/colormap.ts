@@ -1,22 +1,9 @@
-/** Thermal-infrared colormaps, shared by the server-matching legends and the client canvas.
- *
- *  Every map is a 256-entry lookup table interpolated from a few control points, the same way
- *  the server builds its LUTs (src/antara/serving/render.py). `thermal` copies the server's
- *  `_THERMAL_POINTS` exactly, so a canvas rendered here looks like the server PNG; keep the
- *  stops in sync if the server changes.
- *
- *  Orientation: every BT map follows the meteorological IR convention, cold cloud tops at the
- *  bright / "hot" end of the ramp and warm surfaces at the dark end. So inferno, viridis and
- *  grayscale run reversed over 180 -> 330 K (grayscale is the classic inverted IR image, cold
- *  white), and turbo puts the coldest tops in red. */
+import type { AppConfig, ColorStops } from "@/lib/api";
 
-export const BT_MIN_K = 180;
-export const BT_MAX_K = 330;
-export const ERR_MIN_K = 0;
-export const ERR_MAX_K = 15;
+/** `thermal` and the error map are the server's /v1/config control points; the rest are client-only. */
 
 type Rgb = [number, number, number];
-type Stops = readonly (readonly [number, Rgb])[];
+export type Stops = readonly (readonly [number, Rgb])[];
 
 export type ColormapName = "thermal" | "inferno" | "turbo" | "viridis" | "grayscale";
 
@@ -28,19 +15,8 @@ export const COLORMAPS: { value: ColormapName; label: string }[] = [
   { value: "grayscale", label: "Grayscale (inverted IR)" },
 ];
 
-/** Stops over normalised temperature: 0 = BT_MIN_K (coldest), 1 = BT_MAX_K (warmest). */
-const BT_STOPS: Record<ColormapName, Stops> = {
-  // Server `_THERMAL_POINTS`, position 0 is the cold end.
-  thermal: [
-    [0.0, [30, 50, 190]],
-    [0.1, [70, 200, 255]],
-    [0.2, [255, 255, 255]],
-    [0.35, [255, 225, 110]],
-    [0.5, [250, 145, 35]],
-    [0.65, [190, 55, 20]],
-    [0.8, [95, 20, 15]],
-    [1.0, [8, 4, 4]],
-  ],
+/** Stops over normalised temperature: 0 = coldest end of the display range. */
+const CLIENT_STOPS: Record<Exclude<ColormapName, "thermal">, Stops> = {
   inferno: reverse([
     [0.0, [0, 0, 4]],
     [0.14, [27, 12, 65]],
@@ -75,16 +51,15 @@ const BT_STOPS: Record<ColormapName, Stops> = {
   ],
 };
 
-/** Server `_ERROR_POINTS`, 0 K (left) to 15 K (right): inferno-like, zero error near black. */
-const ERROR_STOPS: Stops = [
-  [0.0, [0, 0, 4]],
-  [0.25, [80, 18, 123]],
-  [0.5, [182, 54, 121]],
-  [0.75, [251, 136, 97]],
-  [1.0, [252, 253, 191]],
-];
+export function btStops(cfg: AppConfig, name: ColormapName): Stops {
+  return name === "thermal" ? cfg.colormaps.thermal.stops : CLIENT_STOPS[name];
+}
 
-function reverse(stops: Stops): Stops {
+export function errorStops(cfg: AppConfig): ColorStops {
+  return cfg.colormaps.error.stops;
+}
+
+export function reverse(stops: Stops): Stops {
   return stops.map(([p, c]) => [1 - p, c] as const).sort((a, b) => a[0] - b[0]);
 }
 
@@ -101,54 +76,41 @@ function sample(stops: Stops, t: number): Rgb {
   return stops[stops.length - 1][1];
 }
 
-function cssGradient(stops: Stops): string {
+export function cssGradient(stops: Stops): string {
   return `linear-gradient(to right, ${stops
     .map(([p, [r, g, b]]) => `rgb(${r} ${g} ${b}) ${Math.round(p * 1000) / 10}%`)
     .join(", ")})`;
 }
 
-/** Legend gradient for a BT colormap, 180 K on the left. */
-export function btGradient(name: ColormapName = "thermal"): string {
-  return cssGradient(BT_STOPS[name]);
-}
+const lutCache = new WeakMap<Stops, Uint8ClampedArray>();
 
-export const BT_GRADIENT = btGradient("thermal");
-export const ERROR_GRADIENT = cssGradient(ERROR_STOPS);
-/** SSIM map legend: 0 (poor structural match) bright, 1 dark, the error ramp reversed. */
-export const SSIM_GRADIENT = cssGradient(reverse(ERROR_STOPS));
-
-const lutCache = new Map<ColormapName, Uint8ClampedArray>();
-
-/** RGBA table indexed directly by the server's 8-bit BT code: code 0 (NaN, off-disk) is
- *  transparent; codes 1..255 span BT_MIN_K..BT_MAX_K. */
-export function codeLut(name: ColormapName): Uint8ClampedArray {
-  const hit = lutCache.get(name);
+/** RGBA table indexed by the server's 8-bit BT code: code 0 (NaN) is transparent. */
+export function codeLut(stops: Stops): Uint8ClampedArray {
+  const hit = lutCache.get(stops);
   if (hit) return hit;
   const lut = new Uint8ClampedArray(256 * 4);
   for (let code = 1; code < 256; code++) {
-    const [r, g, b] = sample(BT_STOPS[name], (code - 1) / 254);
+    const [r, g, b] = sample(stops, (code - 1) / 254);
     lut.set([r, g, b, 255], code * 4);
   }
-  lutCache.set(name, lut);
+  lutCache.set(stops, lut);
   return lut;
 }
 
-let errorLut: Uint8ClampedArray | null = null;
+const errorLutCache = new WeakMap<Stops, Uint8ClampedArray>();
 
-/** RGBA table over 0..ERR_MAX_K in 256 steps. */
-function getErrorLut(): Uint8ClampedArray {
-  if (errorLut) return errorLut;
-  errorLut = new Uint8ClampedArray(256 * 4);
+function errorLut(stops: Stops): Uint8ClampedArray {
+  const hit = errorLutCache.get(stops);
+  if (hit) return hit;
+  const lut = new Uint8ClampedArray(256 * 4);
   for (let i = 0; i < 256; i++) {
-    const [r, g, b] = sample(ERROR_STOPS, i / 255);
-    errorLut.set([r, g, b, 255], i * 4);
+    const [r, g, b] = sample(stops, i / 255);
+    lut.set([r, g, b, 255], i * 4);
   }
-  return errorLut;
+  errorLutCache.set(stops, lut);
+  return lut;
 }
 
-// ---------------------------------------------------------------------------
-// 8-bit BT arrays from POST /v1/interpolate/indexed with include_arrays
-// ---------------------------------------------------------------------------
 
 export type BtCodes = {
   codes: Uint8Array;
@@ -190,8 +152,8 @@ export function quantumK(a: BtCodes): number {
 }
 
 /** Colour the codes through a LUT into an ImageData the size of the array. */
-export function paintCodes(a: BtCodes, name: ColormapName): ImageData {
-  const lut = codeLut(name);
+export function paintCodes(a: BtCodes, stops: Stops): ImageData {
+  const lut = codeLut(stops);
   const img = new ImageData(a.width, a.height);
   const out = img.data;
   const n = a.width * a.height;
@@ -207,9 +169,10 @@ export function paintCodes(a: BtCodes, name: ColormapName): ImageData {
   return img;
 }
 
-/** |a - b| in kelvin through the server error map (0..15 K); NaN where either is off-disk. */
-export function paintAbsDiff(a: BtCodes, b: BtCodes): ImageData {
-  const lut = getErrorLut();
+/** |a - b| in kelvin through the server error map; NaN where either is off-disk. */
+export function paintAbsDiff(a: BtCodes, b: BtCodes, stops: Stops, range: [number, number]): ImageData {
+  const lut = errorLut(stops);
+  const [lo, hi] = range;
   const img = new ImageData(a.width, a.height);
   const out = img.data;
   const scale = (a.vmax - a.vmin) / 254;
@@ -219,7 +182,7 @@ export function paintAbsDiff(a: BtCodes, b: BtCodes): ImageData {
     const cb = b.codes[i];
     if (ca === a.nanCode || cb === b.nanCode || cb === undefined) continue; // alpha stays 0
     const d = Math.abs(ca - cb) * scale;
-    const l = Math.round(Math.min(1, d / ERR_MAX_K) * 255) * 4;
+    const l = Math.round(Math.min(1, Math.max(0, (d - lo) / (hi - lo || 1))) * 255) * 4;
     const o = i * 4;
     out[o] = lut[l];
     out[o + 1] = lut[l + 1];
@@ -229,23 +192,7 @@ export function paintAbsDiff(a: BtCodes, b: BtCodes): ImageData {
   return img;
 }
 
-// ---------------------------------------------------------------------------
-// Reading a temperature
-// ---------------------------------------------------------------------------
 
 export function kelvinToCelsius(k: number): number {
   return k - 273.15;
-}
-
-/** Rough cloud-top / surface class from 10.8 um brightness temperature alone. Indicative
- *  only: a single IR channel cannot separate thin cirrus from mid cloud reliably. */
-export function classifyTemperature(k: number): string {
-  if (!Number.isFinite(k) || k < 150) return "Space / Off-Disk";
-  if (k < 210) return "Overshooting top / severe core";
-  if (k < 225) return "Deep convective cloud";
-  if (k < 240) return "High cirrus cloud";
-  if (k < 260) return "Mid-level cloud";
-  if (k < 273.15) return "Low stratiform, sub-freezing";
-  if (k < 295) return "Ocean / marine boundary layer";
-  return "Warm land surface";
 }

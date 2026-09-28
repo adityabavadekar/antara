@@ -1,13 +1,4 @@
-"""Training loop: fit() wires data, model, losses, checkpoints and tracking together.
-
-Robustness choices, each learned from a failed or misleading run:
-- The checkpoint validation selects is the one tested, and selection is by val SSIM, labeled so.
-- Resume restores optimizer, scheduler, scaler and the MLflow run, so the LR schedule and the
-  run's charts continue instead of restarting.
-- `last.pt` is saved before an epoch's metrics are logged, so a resumed run never repeats an
-  epoch; step metrics the killed epoch already logged are not re-logged.
-- The scheduler only steps when AMP did not skip the optimizer step.
-"""
+"""`fit()`: resume restores all state; `last.pt` is saved before an epoch's metrics are logged."""
 
 from __future__ import annotations
 

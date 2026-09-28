@@ -4,6 +4,7 @@ import { defaultRunId } from "@/features/evaluation/analysis";
 import { RunBreakdown } from "@/features/evaluation/components/run-breakdown";
 import { RunsTable } from "@/features/evaluation/components/runs-table";
 import { probe, type EvalRun, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import { getConfig, summaryMetrics } from "@/lib/config";
 import { firstParam, listParam, type SearchParams } from "@/lib/url-state";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +13,8 @@ const bySsim = (a: EvalRun, b: EvalRun) => (b.test?.ssim_mean ?? -Infinity) - (a
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const sp = await searchParams;
-  const [res, info, links] = await Promise.all([
+  const [cfg, res, info, links] = await Promise.all([
+    getConfig(),
     probe<EvaluationRuns>("/v1/evaluation/runs", { timeoutMs: 15_000 }),
     probe<ModelInfo>("/v1/model/info"),
     probe<Links>("/v1/links", { timeoutMs: 3_000 }),
@@ -27,13 +29,14 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
   const servedRunId = info.state === "ok" ? (info.data.registry?.run_id ?? null) : null;
   const mlflow = links.state === "ok" ? links.data.mlflow : null;
   const run = firstParam(sp, "run") ?? defaultRunId(runs, baseline, servedRunId);
+  if (!cfg) return null; // the root layout shows the config notice
 
   return (
     <>
-      <PageHeader title="Evaluation" description="How good it is and where it fails: per sensor, per gap, against baselines" />
+      <PageHeader title="Evaluation" description="Test metrics per sensor and gap, against the baseline" />
       <div className="space-y-4 p-4 sm:p-6">
         {data && runs.length ? (
-          <Panel title="Fairness breakdown" id="eval-breakdown">
+          <Panel title="Run breakdown" id="eval-breakdown">
             <RunBreakdown
               runs={runs}
               baseline={baseline}
@@ -44,23 +47,21 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
           </Panel>
         ) : null}
         <Panel
-          title="Finished runs, test split"
+          title="Finished runs"
           id="eval-runs"
-          actions={data?.experiment ? <span className="font-mono text-xs text-ink-muted">experiment {data.experiment}</span> : null}
+          description={data?.experiment ? `Test split, experiment ${data.experiment}` : undefined}
         >
           <ProbeNotice result={res} endpoint="GET /v1/evaluation/runs" label="Evaluation runs" contract="v1" />
           {data ? (
             runs.length ? (
-              <RunsTable runs={runs} baselineId={baseline?.run_id ?? null} servedRunId={servedRunId} mlflow={mlflow} />
+              <RunsTable
+                runs={runs}
+                metrics={summaryMetrics(cfg)}
+                baselineId={baseline?.run_id ?? null} servedRunId={servedRunId} mlflow={mlflow} />
             ) : (
-              <EmptyState fix="finish a training run with test evaluation (task train) so MLflow logs test/* metrics.">
-                No finished runs with test metrics in experiment &quot;{data.experiment}&quot;.
-              </EmptyState>
+              <EmptyState>No finished runs with test metrics</EmptyState>
             )
           ) : null}
-          <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">
-            Summary only: run history, curves and artifacts stay in MLflow.
-          </p>
         </Panel>
       </div>
     </>

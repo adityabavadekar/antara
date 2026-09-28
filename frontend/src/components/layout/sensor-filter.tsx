@@ -3,12 +3,12 @@
 import { Check } from "lucide-react";
 import { useState } from "react";
 
-import { sensorLabel } from "@/lib/format";
+import { useSensorLabel } from "@/components/config-provider";
+
 import { setUrlParams } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
 
-/** Toggle buttons choosing which sensors are shown; the choice is mirrored into the URL
- *  (`?sensors=a,b`, absent = all) so the view can be shared. */
+/** Mirrored into `?sensors=a,b` (absent = all) so the view can be shared. */
 export function SensorToggles({
   sensors,
   selected,
@@ -22,6 +22,7 @@ export function SensorToggles({
   param?: string;
   label?: string;
 }) {
+  const sensorLabel = useSensorLabel();
   function toggle(s: string) {
     const on = selected.includes(s);
     // Never allow an empty selection: turning off the last sensor is refused, not blank.
@@ -45,7 +46,7 @@ export function SensorToggles({
             title={last ? "At least one sensor must stay selected" : undefined}
             onClick={() => toggle(s)}
             className={cn(
-              "inline-flex items-center gap-1.5 border px-2.5 py-1 text-xs",
+              "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs",
               on ? "border-primary bg-primary text-primary-foreground" : "border-rule bg-surface text-ink hover:bg-page",
               last && "cursor-not-allowed",
             )}

@@ -2,13 +2,13 @@ import { ArrowDownRight, ArrowUpRight, Minus } from "lucide-react";
 
 import { TableScroll } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
-import { fmtNum, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtNum } from "@/lib/format";
 import type { ScoreRow } from "@/lib/model";
 import { cn } from "@/lib/utils";
 
-/** Test SSIM per sensor and gap for the served model, the linear blend beneath each value,
- *  and a per-sensor verdict against the blend. Sensors stand in for groups (design.md 4). */
-export function Scorecard({ rows, caption }: { rows: ScoreRow[]; caption: string }) {
+export async function Scorecard({ rows, caption }: { rows: ScoreRow[]; caption: string }) {
+  const sensorLabel = await getSensorLabel();
   const sensors = [...new Set(rows.map((r) => r.sensor))].sort();
   const gaps = [...new Set(rows.map((r) => r.gap_min))].sort((a, b) => a - b);
   const cell = new Map(rows.map((r) => [`${r.sensor}|${r.gap_min}`, r]));
@@ -22,10 +22,10 @@ export function Scorecard({ rows, caption }: { rows: ScoreRow[]; caption: string
             <th scope="col" className="px-4 py-2 font-medium">Sensor</th>
             {gaps.map((g) => (
               <th key={g} scope="col" className="px-3 py-2 text-right font-medium whitespace-nowrap">
-                SSIM, {g} min gap
+                {g} min
               </th>
             ))}
-            <th scope="col" className="px-4 py-2 font-medium">Against linear blend</th>
+            <th scope="col" className="px-4 py-2 font-medium">vs blend</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-rule">
@@ -42,20 +42,20 @@ export function Scorecard({ rows, caption }: { rows: ScoreRow[]; caption: string
                   const r = cell.get(`${s}|${g}`);
                   return (
                     <td key={g} className="px-3 py-2 text-right align-top whitespace-nowrap tabular">
-                      {r ? <ScoreCell model={r.ssim} blend={r.blend_ssim} /> : <span className="text-ink-muted">not scored</span>}
+                      {r ? <ScoreCell model={r.ssim} blend={r.blend_ssim} /> : <span className="text-ink-muted">-</span>}
                     </td>
                   );
                 })}
                 <td className="px-4 py-2 align-top">
                   {compared.length === 0 ? (
-                    <Status tone="neutral">No blend figure</Status>
+                    <Status tone="neutral">No blend</Status>
                   ) : wins === compared.length ? (
-                    <Status tone="good">Better in all {compared.length} gaps</Status>
+                    <Status tone="good">Better {wins}/{compared.length}</Status>
                   ) : wins === 0 ? (
-                    <Status tone="bad">Worse in all {compared.length} gaps</Status>
+                    <Status tone="bad">Better 0/{compared.length}</Status>
                   ) : (
                     <Status tone="warn">
-                      Better in {wins} of {compared.length} gaps
+                      Better {wins}/{compared.length}
                     </Status>
                   )}
                 </td>
@@ -76,6 +76,7 @@ function ScoreCell({ model, blend }: { model: number | null; blend: number | nul
       <span className="text-ink">{fmtNum(model, 3)}</span>
       {delta != null ? (
         <span
+          title={`Blend ${fmtNum(blend, 3)}`}
           className={cn(
             "inline-flex items-center gap-0.5 text-xs",
             delta > 0 ? "text-success" : delta < 0 ? "text-error" : "text-ink-muted",
@@ -83,10 +84,11 @@ function ScoreCell({ model, blend }: { model: number | null; blend: number | nul
         >
           <Icon aria-hidden className="size-3" />
           {delta > 0 ? "+" : ""}
-          {delta.toFixed(3)} vs blend {fmtNum(blend, 3)}
+          {delta.toFixed(3)}
+          <span className="sr-only"> against blend {fmtNum(blend, 3)}</span>
         </span>
       ) : (
-        <span className="text-xs text-ink-muted">blend not measured</span>
+        <span className="text-xs text-ink-muted">-</span>
       )}
     </span>
   );

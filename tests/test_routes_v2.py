@@ -1,8 +1,4 @@
-"""API contract v2: uploads, exports, richer metrics, links, health, activity and the model card.
-
-Synthetic data only: the corpus fixture from test_routes_corpus (160x160 INSAT-like frames) and
-the sqlite MLflow from test_routes_ops.
-"""
+"""API contract v2 against the synthetic corpus and sqlite MLflow fixtures."""
 
 from __future__ import annotations
 
@@ -67,9 +63,6 @@ def _h5(tmp: Path, arr: np.ndarray, name: str) -> bytes:
     return path.read_bytes()
 
 
-# --------------------------------------------------------------------------- scoring
-
-
 def test_scoring_identical_and_shifted_blob() -> None:
     a = _frame(0)
     same = scoring.score(a, a)
@@ -92,9 +85,6 @@ def test_scoring_identical_and_shifted_blob() -> None:
     warm = np.full_like(a, 290.0)
     assert scoring.centroid_shift_px(a, warm) is None
     assert scoring.dice_cold(warm, warm) == 1.0
-
-
-# --------------------------------------------------------------------------- indexed + exports
 
 
 def test_indexed_has_richer_metrics_and_ssim_map(client: TestClient) -> None:
@@ -187,9 +177,6 @@ def test_timeline_after_refactor(client: TestClient) -> None:
     assert body["crop"]["size"] == 128
 
 
-# --------------------------------------------------------------------------- inspect
-
-
 def test_inspect_npz_npy_h5_nc(client: TestClient, tmp_path: Path) -> None:
     a = _frame(0)
     r = client.post(
@@ -248,9 +235,6 @@ def test_inspect_bad_inputs(client: TestClient, monkeypatch: pytest.MonkeyPatch)
     assert big.status_code == 413
 
 
-# --------------------------------------------------------------------------- upload interpolate
-
-
 def test_upload_roundtrip_npz(client: TestClient) -> None:
     r = client.post(
         "/v1/interpolate/upload",
@@ -306,9 +290,6 @@ def test_upload_shape_mismatch_and_bad_fields(client: TestClient) -> None:
     )
     counts = {"t0": ("a.npy", _npy(np.ones((160, 160)))), "t2": ok["t2"]}
     assert client.post("/v1/interpolate/upload", files=counts).status_code == 422
-
-
-# --------------------------------------------------------------------------- links + health
 
 
 def test_links(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,9 +364,6 @@ def test_health_with_prometheus(client: TestClient, monkeypatch: pytest.MonkeyPa
     routes_platform.clear_cache()
 
 
-# --------------------------------------------------------------------------- MLflow-backed
-
-
 @pytest.fixture(scope="module")
 def mlflow_v2(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str]:
     root = tmp_path_factory.mktemp("mlflow_v2")
@@ -453,8 +431,10 @@ def test_model_info_card(ml_client: TestClient, mlflow_v2: tuple[str, str]) -> N
         "blend_l1_k": 2.5,
     }
     modes = " ".join(card["known_failure_modes"])
-    assert "insat3ds at 60 min" in modes  # the weakest key, from the logged numbers
-    assert "himawari9" in modes  # no test metrics logged -> said so
+    assert (
+        "Lowest score: INSAT-3DS, 60 min gap" in modes
+    )  # the weakest key, from the logged numbers
+    assert "No test metrics for Himawari-9." in modes  # no test metrics logged -> said so
     run_id = mlflow_v2[1]
     assert body["mlflow_run_url"].endswith(f"/runs/{run_id}")
     assert body["mlflow_model_url"] == f"https://mlflow.example.org/#/models/{MODEL}/versions/1"

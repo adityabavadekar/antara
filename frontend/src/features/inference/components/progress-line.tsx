@@ -2,8 +2,7 @@ import { Loader2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-/** Progress for a long action. Determinate when `fraction` is known (a real byte count),
- *  otherwise a labelled busy line with elapsed time, never a fake percentage. */
+/** Determinate only with a real `fraction`; otherwise a busy line with elapsed time. */
 export function ProgressLine({
   label,
   fraction,
@@ -27,7 +26,7 @@ export function ProgressLine({
         aria-valuemax={100}
         aria-valuenow={pct ?? undefined}
         aria-valuetext={pct === null ? "in progress, duration unknown" : `${pct}%`}
-        className="h-1.5 w-full overflow-hidden border border-rule bg-page"
+        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
         {pct === null ? (
           <div className="h-full w-full bg-[repeating-linear-gradient(90deg,var(--color-primary)_0_6px,transparent_6px_12px)] opacity-40" />

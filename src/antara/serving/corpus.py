@@ -1,9 +1,4 @@
-"""Read-side access to the ingested corpus for the serving API.
-
-Indexes are parsed once per (path, mtime); loaded frames sit in a small LRU because a
-full-disk `.h5` costs 0.5-2 s to decompress. Everything is keyed off `get_settings().data_root`
-at call time, so tests can repoint it.
-"""
+"""Read-side corpus access for the API, keyed off `get_settings().data_root` at call time."""
 
 from __future__ import annotations
 
@@ -17,7 +12,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -27,8 +22,7 @@ from antara.data.eda import Gap, by_window, find_gaps, read_index
 log = logging.getLogger(__name__)
 
 FRAME_CACHE_SIZE = 8
-# Byte ceiling for the frame LRU. The API shares a small instance with other services, and one
-# GOES full disk is ~118 MB as float32, so the default holds about four.
+# Frame LRU byte cap; one GOES full disk is ~118 MB as float32, so the default holds about four.
 FRAME_CACHE_MAX_BYTES = int(os.getenv("ANTARA_FRAME_CACHE_MB", "512")) * 1_000_000
 
 # The INSAT-3DS calibration LUT maps off-disk space to exactly 180 K rather than a fill value.
@@ -87,10 +81,6 @@ def frames_dir(sensor: str) -> Path:
 def index_path(sensor: str) -> Path:
     return frames_dir(sensor) / "index.csv"
 
-
-# ---------------------------------------------------------------------------
-# Index cache
-# ---------------------------------------------------------------------------
 
 _index_lock = threading.Lock()
 _index_cache: dict[Path, tuple[float, list[dict[str, Any]]]] = {}
@@ -160,11 +150,6 @@ def minutes(x: float) -> float | int:
 
 def iso(t: datetime) -> str:
     return _as_utc(t).isoformat().replace("+00:00", "Z")
-
-
-# ---------------------------------------------------------------------------
-# Coverage
-# ---------------------------------------------------------------------------
 
 
 def _num(x: Any, nd: int = 4) -> float | None:
@@ -270,20 +255,12 @@ def local_pairs(frames: list[Frame], cfg: SensorConfig) -> list[dict[str, Any]]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Pixels
-# ---------------------------------------------------------------------------
-
-# Every full-disk decode in the process takes this lock: decoding a GOES frame peaks near 0.7 GB,
-# and two at once (a request plus a drift reference) is what exhausts memory.
+# Serialise full-disk decodes: a GOES decode peaks near 0.7 GB and two at once exhaust memory.
 FRAME_LOAD_LOCK = threading.RLock()
 _frame_lock = FRAME_LOAD_LOCK
 _frame_cache: OrderedDict[tuple[str, int, int], np.ndarray] = OrderedDict()
 
-# Decoded frames persist on disk as float16 .npy under outputs_root/frame_cache/<sensor>/ and are
-# reopened memory-mapped, so a crop reads only its window and a restart skips the HDF5 decode.
-# float16 keeps 0.125 K steps below 256 K and 0.25 K above: under the sensors' NEdT-scale noise
-# for display and metrics, and GOES/Himawari are already stored as float16 at ingest.
+# Decoded frames persist as memory-mapped float16 .npy; its <=0.25 K steps sit under sensor noise.
 DISK_CACHE_DTYPE = np.float16
 DEFAULT_DISK_CACHE_GB = 4.0
 
@@ -308,15 +285,30 @@ def _disk_path(sensor: str, path: Path, st: os.stat_result) -> Path:
     return disk_cache_root() / sensor / f"{path.stem}.{digest}.npy"
 
 
+# No memmap on Windows (dev/CI only): an open map locks the file, so eviction could not delete it.
+_MMAP_MODE: Literal["r"] | None = None if os.name == "nt" else "r"
+USES_MMAP = _MMAP_MODE is not None
+
+
+def _try_unlink(path: Path) -> None:
+    """Best-effort delete; Windows refuses while another request has the file memory-mapped."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        log.debug("frame cache %s not removed yet: %s", path, exc)
+
+
 def _open_disk(target: Path) -> np.ndarray | None:
     try:
-        arr = np.load(target, mmap_mode="r", allow_pickle=False)
+        arr = np.load(target, mmap_mode=_MMAP_MODE, allow_pickle=False)
     except FileNotFoundError:
         return None
     except Exception as exc:  # truncated or corrupt: drop it and decode again
         log.warning("frame cache %s unreadable (%s); re-decoding", target, exc)
-        target.unlink(missing_ok=True)
+        _try_unlink(target)
         return None
+    if not USES_MMAP:
+        arr.setflags(write=False)  # a shared cached frame, as immutable as the memory map
     with contextlib.suppress(OSError):
         os.utime(target)  # recency for the oldest-first eviction
     return arr
@@ -331,13 +323,13 @@ def _write_disk(target: Path, arr: np.ndarray) -> np.ndarray | None:
             np.save(fh, arr.astype(DISK_CACHE_DTYPE), allow_pickle=False)
         os.replace(tmp, target)
     except OSError as exc:
-        tmp.unlink(missing_ok=True)
+        _try_unlink(tmp)
         log.warning("frame cache write %s failed: %s", target, exc)
         return None
     stem = target.name.split(".", 1)[0]
     for old in target.parent.glob(f"{stem}.*.npy"):
         if old != target:
-            old.unlink(missing_ok=True)
+            _try_unlink(old)
     _evict_disk(keep=target)
     return _open_disk(target)
 
@@ -357,7 +349,7 @@ def _evict_disk(keep: Path) -> None:
             break
         if p == keep:
             continue
-        p.unlink(missing_ok=True)
+        _try_unlink(p)
         total -= size
 
 
@@ -379,11 +371,7 @@ def _in_memory_bytes(arrays: Any) -> int:
 
 
 def load_pixels(sensor: str, path: Path) -> np.ndarray:
-    """Calibrated BT (NaN off-disk), read-only: crop it with `crop_kelvin` before using it.
-
-    Usually a float16 memmap from the disk cache; a float32 array in memory when the disk cache
-    is disabled or unwritable. The LRU holds either, so hot frames skip even the file open.
-    """
+    """Calibrated BT (NaN off-disk), read-only; crop it with `crop_kelvin` before using it."""
     st = path.stat()
     key = (str(path), st.st_mtime_ns, st.st_size)
     with _frame_lock:
@@ -391,8 +379,7 @@ def load_pixels(sensor: str, path: Path) -> np.ndarray:
         if arr is not None:
             _frame_cache.move_to_end(key)
             return arr
-        # Loading under the lock serialises decompression; that is deliberate on a small box,
-        # since concurrent full-disk loads would only thrash memory.
+        # Serialising decompression is deliberate: concurrent full-disk loads only thrash memory.
         use_disk = _disk_cache_limit() > 0
         target = _disk_path(sensor, path, st) if use_disk else None
         cached = _open_disk(target) if target is not None else None

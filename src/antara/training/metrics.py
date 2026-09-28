@@ -48,10 +48,7 @@ def evaluate(
     cfg: TrainConfig,
     losses: LossComputer,
 ) -> dict[str, float]:
-    """Metrics per sensor and gap, their means, and the loss terms on the same crops.
-
-    `model=None` scores the linear blend, which is the baseline every model run is compared to.
-    """
+    """Metrics per sensor and gap, their means and loss terms; `model=None` scores the blend."""
     was_training = model.training if model is not None else False
     if model is not None:
         model.eval()

@@ -2,7 +2,10 @@
 
 import { useEffect, useRef } from "react";
 
+import { useConfig } from "@/components/config-provider";
 import {
+  btStops,
+  errorStops,
   paintAbsDiff,
   paintCodes,
   type BtCodes,
@@ -12,8 +15,7 @@ import { ThermalImage } from "@/components/thermal/thermal-image";
 import type { ThermalImage as Img } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
-/** What a tile shows: BT codes through a client colormap, |a - b| through the error map,
- *  or the server PNG when the response carried no arrays. */
+/** BT codes via a client colormap, |a - b| via the error map, or the server PNG without arrays. */
 export type TirLayer =
   | { kind: "codes"; data: BtCodes }
   | { kind: "diff"; a: BtCodes; b: BtCodes }
@@ -38,14 +40,18 @@ export function TirCanvas({
   className?: string;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const cfg = useConfig();
 
   useEffect(() => {
     const canvas = ref.current;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !ctx || layer.kind === "png") return;
-    const img = layer.kind === "codes" ? paintCodes(layer.data, colormap) : paintAbsDiff(layer.a, layer.b);
+    const img =
+      layer.kind === "codes"
+        ? paintCodes(layer.data, btStops(cfg, colormap))
+        : paintAbsDiff(layer.a, layer.b, errorStops(cfg), cfg.error_display_k);
     ctx.putImageData(img, 0, 0);
-  }, [layer, colormap]);
+  }, [layer, colormap, cfg]);
 
   if (layer.kind === "png") {
     return <ThermalImage image={layer.image} alt={alt} className={className} />;
@@ -66,9 +72,7 @@ export function TirCanvas({
 
 export type ProbePoint = { x: number; y: number; via: "pointer" | "keyboard" };
 
-/** Shared zoom and pan across every tile of a comparison: content point u (0..1) is drawn at
- *  surface fraction `o + u * s`. `s` is at least 1 and the offsets keep the frame covering the
- *  tile, so a zoomed tile never shows empty ground. */
+/** Content point u (0..1) is drawn at surface fraction `o + u * s`; s >= 1 keeps the tile covered. */
 export type ZoomView = { s: number; ox: number; oy: number };
 
 export const ZOOM_IDENTITY: ZoomView = { s: 1, ox: 0, oy: 0 };
@@ -89,8 +93,7 @@ export function zoomAt(v: ZoomView, factor: number, fx = 0.5, fy = 0.5): ZoomVie
   return clampView({ s, ox: fx - ux * s, oy: fy - uy * s });
 }
 
-/** The transformed layer: children drawn under the shared zoom. Used directly where a tile
- *  needs its own clip in screen space (the swipe). */
+/** Children under the shared zoom; used directly where a tile needs its own screen-space clip. */
 export function ViewLayer({ view, children }: { view: ZoomView; children: React.ReactNode }) {
   return (
     <div
@@ -104,10 +107,7 @@ export function ViewLayer({ view, children }: { view: ZoomView; children: React.
   );
 }
 
-/** Makes its children a probe target on a width x height pixel grid, under a shared zoom.
- *  Pointer hover or arrow keys set the probe (Shift steps 10 px), Escape clears it, click or
- *  Enter calls `onPick` with the fractional position in the frame. With `onView`, the wheel
- *  and + / - keys zoom about the pointer, 0 resets, and dragging pans; a drag never picks. */
+/** A drag pans and never picks. */
 export function ProbeSurface({
   width,
   height,

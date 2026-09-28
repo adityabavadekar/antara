@@ -1,41 +1,34 @@
 import Link from "next/link";
 
 import { EmptyState, Panel, ProbeNotice, TableScroll } from "@/components/layout/panel";
-import { Stat, StatGrid } from "@/components/layout/stat";
 import { Status } from "@/components/layout/status";
 import type { CorpusCoverage, Probe } from "@/lib/api";
-import { fmtInt, fmtPct, fmtTime, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtInt, fmtPct, fmtTime } from "@/lib/format";
 
-/** Corpus size and freshness per sensor. DAG schedules live in Airflow, which the API does not
- *  read, so that half is marked missing rather than guessed. */
-export function PipelineCard({ coverage }: { coverage: Probe<CorpusCoverage> }) {
+/** DAG schedules live in Airflow, which the API does not read, so they are marked missing. */
+export async function PipelineCard({ coverage, className }: { coverage: Probe<CorpusCoverage>; className?: string }) {
+  const sensorLabel = await getSensorLabel();
   const data = coverage.state === "ok" && coverage.data.available !== false ? coverage.data : null;
   const sensors = data?.sensors ?? [];
-  const total = sensors.reduce((n, s) => n + (s.frames ?? 0), 0);
-  const local = sensors.reduce((n, s) => n + (s.frames_local ?? 0), 0);
-  const newest = sensors.map((s) => s.last).filter((t): t is string => Boolean(t)).sort().at(-1) ?? null;
 
   return (
     <Panel
       title="Pipeline"
       id="overview-pipeline"
+      className={className}
       actions={
-        <Link href="/corpus" className="text-xs text-primary hover:underline">
-          Corpus detail
+        <Link href="/corpus" className="text-sm text-primary hover:underline">
+          Corpus
         </Link>
       }
     >
       <ProbeNotice result={coverage} endpoint="GET /v1/corpus/coverage" label="Corpus index" contract="v1" />
       {data ? (
         <>
-          <StatGrid className="grid-cols-3 border-b border-rule">
-            <Stat label="Frames indexed" value={fmtInt(total)} hint={`${sensors.length} sensors`} />
-            <Stat label="Frames local" value={fmtInt(local)} hint="usable for inference" />
-            <Stat label="Newest frame" value={<span className="font-mono text-sm">{fmtTime(newest)}</span>} />
-          </StatGrid>
           {sensors.length ? (
             <TableScroll label="Frames per sensor">
-              <table className="w-full text-sm">
+              <table className="w-full border-t text-sm">
                 <caption className="sr-only">Frames and freshness per sensor</caption>
                 <thead>
                   <tr className="border-b border-rule text-left text-xs text-ink-muted">
@@ -70,16 +63,10 @@ export function PipelineCard({ coverage }: { coverage: Probe<CorpusCoverage> }) 
               </table>
             </TableScroll>
           ) : (
-            <EmptyState fix="run the ingest DAG (or task ingest) to build frames/<sensor>/index.csv.">
-              The index lists no sensors.
-            </EmptyState>
+            <EmptyState>No sensors indexed</EmptyState>
           )}
         </>
       ) : null}
-      <EmptyState className="border-t border-rule">
-        DAG last run, next schedule and failures: not shown. The API does not read Airflow yet; open the
-        Airflow UI for DAG state.
-      </EmptyState>
     </Panel>
   );
 }

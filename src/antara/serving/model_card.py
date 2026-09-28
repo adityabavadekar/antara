@@ -1,15 +1,15 @@
-"""Model card for /v1/model/info, derived only from the registered run and `params.yaml`.
-
-Nothing here is written by hand about performance: per-sensor numbers are the run's logged test
-metrics, failure modes are statements computed from those numbers, and anything the run did not
-log is reported as unknown rather than filled in.
-"""
+"""Model card from the registered run and `params.yaml`; anything not logged is reported unknown."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from antara.serving import registry
+
+
+def _name(sensor: str) -> str:
+    labels = _params().get("data", {}).get("sensor_labels") or {}
+    return str(labels.get(sensor, sensor))
 
 
 def _params() -> dict[str, Any]:
@@ -45,7 +45,7 @@ def _failure_modes(
         worst = min(scored, key=lambda r: r["ssim"])
         l1 = f", L1 {worst['l1_k']:.2f} K" if worst["l1_k"] is not None else ""
         out.append(
-            f"Weakest sensor x gap on the test split: {worst['sensor']} at {worst['gap_min']} min "
+            f"Lowest score: {_name(worst['sensor'])}, {worst['gap_min']} min gap "
             f"(SSIM {worst['ssim']:.3f}{l1})."
         )
 
@@ -58,8 +58,8 @@ def _failure_modes(
         if drops:
             _, sensor, lo, hi = max(drops)
             out.append(
-                f"Quality degrades with gap length: {sensor} SSIM falls from {lo['ssim']:.3f} at "
-                f"{lo['gap_min']} min to {hi['ssim']:.3f} at {hi['gap_min']} min."
+                f"Accuracy falls with gap: {_name(sensor)} SSIM {lo['ssim']:.3f} at "
+                f"{lo['gap_min']} min, {hi['ssim']:.3f} at {hi['gap_min']} min."
             )
 
         for r in scored:
@@ -74,20 +74,17 @@ def _failure_modes(
                 losses.append(f"L1 {r['l1_k']:.2f} K vs blend {r['blend_l1_k']:.2f} K")
             if losses:
                 out.append(
-                    f"Does not beat the linear blend on {r['sensor']} at {r['gap_min']} min "
+                    f"Below linear blend: {_name(r['sensor'])}, {r['gap_min']} min gap "
                     f"({'; '.join(losses)})."
                 )
 
     measured = {r["sensor"] for r in scored}
     for sensor in sensors:
         if sensor not in measured:
-            out.append(f"No test metrics logged for {sensor}; performance there is unmeasured.")
+            out.append(f"No test metrics for {_name(sensor)}.")
     if train_sensors:
         for sensor in sorted(measured - set(train_sensors)):
-            out.append(
-                f"{sensor} was not in the training sensors ({', '.join(train_sensors)}); its "
-                "scores measure transfer, not fit."
-            )
+            out.append(f"{_name(sensor)} not in training data; its scores show transfer.")
     return out
 
 
@@ -97,7 +94,6 @@ def build_card(reg: dict[str, Any]) -> dict[str, Any]:
     data = params.get("data", {}) or {}
     sensors = [str(s) for s in data.get("sensors", []) or []]
     bands = data.get("bands", {}) or {}
-    cadence = data.get("cadence_min", {}) or {}
     gaps = [int(g) for g in (params.get("triplets", {}) or {}).get("gap_strides_min", []) or []]
     promote = params.get("promote", {}) or {}
 
@@ -107,24 +103,20 @@ def build_card(reg: dict[str, Any]) -> dict[str, Any]:
     lineage: dict[str, str] = dict(reg.get("lineage") or {})
     train_sensors = [s for s in (tags.get("train_sensors") or "").split(",") if s] or None
 
-    band_text = ", ".join(f"{s} {bands[s]}" for s in sensors if s in bands) or "unknown bands"
-    cadence_text = ", ".join(f"{s} {cadence[s]} min" for s in sensors if s in cadence)
+    band_text = ", ".join(f"{_name(s)} {bands[s]}" for s in sensors if s in bands) or "none set"
     intended = (
-        "Synthesizing the thermal-infrared brightness-temperature frame midway between two "
-        f"frames of the same geostationary sensor ({band_text}), to densify the native cadence "
-        f"({cadence_text or 'unknown'}) for research and visualization."
+        "Generates the intermediate TIR brightness-temperature frame between two consecutive "
+        f"frames of one geostationary imager ({band_text}). For research and visualisation of "
+        "densified imagery."
     )
     if train_sensors:
-        intended += f" Trained on: {', '.join(train_sensors)}."
+        intended += f" Trained on {', '.join(_name(t) for t in train_sensors)}."
 
     out_of_scope = [
-        "Forecasting or extrapolation beyond T2: the model only interpolates between two "
-        "observed frames.",
-        f"Sensors or bands other than those listed ({', '.join(sensors) or 'none configured'}).",
-        f"Gaps other than the evaluated strides ({', '.join(f'{g} min' for g in gaps) or 'none'}); "
-        "longer gaps are not evaluated.",
-        "Quantitative retrievals or operational warnings: synthesized frames are not "
-        "observations and carry no calibration guarantee.",
+        "Forecasting beyond T2.",
+        "Sensors or bands not listed above.",
+        f"Gaps above {max(gaps)} min (not evaluated)." if gaps else "Gaps not evaluated.",
+        "Quantitative retrieval or operational warnings. Generated frames are not observations.",
     ]
 
     composition = []
@@ -141,12 +133,9 @@ def build_card(reg: dict[str, Any]) -> dict[str, Any]:
     per_sensor = _per_sensor(metrics)
     if rec is None:
         reason = reg.get("registry_reason") or "no registered model"
-        failure_modes = [f"Unknown: {reason}, so no test metrics are available to derive them."]
+        failure_modes = [f"Unknown: {reason}."]
     elif not per_sensor:
-        failure_modes = [
-            "Unknown: the registered run logged no per-sensor test metrics "
-            "(test/<metric>_<sensor>_gap<g>)."
-        ]
+        failure_modes = ["Unknown: the run has no per-sensor test metrics."]
     else:
         failure_modes = _failure_modes(per_sensor, sensors, train_sensors)
 

@@ -5,20 +5,20 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { LabeledSelect } from "@/components/layout/labeled-select";
-import { EmptyState, Unavailable } from "@/components/layout/panel";
+import { EmptyState } from "@/components/layout/panel";
+import { Button } from "@/components/ui/button";
 import { SensorToggles } from "@/components/layout/sensor-filter";
-import type { EvalRun } from "@/lib/api";
-import { sensorLabel } from "@/lib/format";
+import { useConfig, useSensorLabel } from "@/components/config-provider";
+import type { EvalRun, MetricSpec } from "@/lib/api";
+import { metricSpec, summaryMetrics } from "@/lib/config";
 import { setUrlParams } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
-import { METRICS, MISSING_FIGURES, cellsOf, isBaseline, type Cell, type Metric } from "@/features/evaluation/analysis";
+import { MATRIX_METRICS, cellsOf, isBaseline, type Cell, type Metric } from "@/features/evaluation/analysis";
 import { BaselineTable } from "@/features/evaluation/components/baseline-table";
 import { DegradationChart, ssimDomain } from "@/features/evaluation/components/degradation-chart";
 import { GapBarChart } from "@/features/evaluation/components/gap-bar-chart";
 
-/** The fairness view for one run: against every baseline, per sensor x gap against the linear
- *  blend, and how quality degrades as the gap widens. Run, metric and sensors live in the URL
- *  (`?run=&metric=&sensors=`). */
+/** Run, metric and sensors live in the URL (`?run=&metric=&sensors=`). */
 export function RunBreakdown({
   runs,
   baseline,
@@ -32,6 +32,9 @@ export function RunBreakdown({
   initialMetric: string | undefined;
   initialSensors: string[];
 }) {
+  const cfg = useConfig();
+  const sensorLabel = useSensorLabel();
+  const specs = Object.fromEntries(MATRIX_METRICS.map((k) => [k, metricSpec(cfg, k)])) as Record<Metric, MetricSpec>;
   const candidates = runs.filter((r) => r.per_key?.length);
   const [runId, setRunId] = useState(
     candidates.some((r) => r.run_id === initialRun) ? initialRun : candidates[0]?.run_id,
@@ -46,23 +49,22 @@ export function RunBreakdown({
 
   if (!run) {
     return (
-      <EmptyState fix="evaluate a run so it logs test/{metric}_{sensor}_gap{g} metrics (task evaluate).">
-        No run logged per-sensor, per-gap test metrics.
-      </EmptyState>
+      <EmptyState>No per-sensor test metrics</EmptyState>
     );
   }
 
   const self = isBaseline(run, baseline);
   const gaps = [...new Set(cells.map((c) => c.gap))].sort((a, b) => a - b);
   const cell = new Map(cells.map((c) => [`${c.sensor}|${c.gap}`, c]));
-  const spec = METRICS[metric];
+  const spec = specs[metric];
+  const title = (m: MetricSpec) => (m.unit ? `${m.label} (${m.unit})` : m.label);
   const shown = cells.filter((c) => sensors.includes(c.sensor));
   const barMax = Math.max(0, ...cells.flatMap((c) => [c.model.l1_k ?? 0, c.blend.l1_k ?? 0]));
   const domain = ssimDomain(cells);
 
   return (
     <div>
-      <div className="grid gap-4 border-b border-rule p-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] sm:items-end">
+      <div className="grid gap-4 border-b px-4 pb-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_auto] sm:items-end">
         <LabeledSelect
           id="eval-run"
           label="Run"
@@ -84,15 +86,14 @@ export function RunBreakdown({
             setMetric(v as Metric);
             setUrlParams({ metric: v === "ssim" ? null : v });
           }}
-          options={(Object.keys(METRICS) as Metric[]).map((m) => ({ value: m, label: METRICS[m].label }))}
+          options={MATRIX_METRICS.map((m) => ({ value: m, label: title(specs[m]) }))}
         />
-        <Link
-          href={`/evaluation/report?run=${encodeURIComponent(run.run_id)}`}
-          className="inline-flex h-9 items-center justify-center gap-2 border border-primary bg-primary px-3 text-sm text-primary-foreground hover:bg-primary-hover"
-        >
-          <FileText aria-hidden className="size-4" />
-          Export report
-        </Link>
+        <Button asChild>
+          <Link href={`/evaluation/report?run=${encodeURIComponent(run.run_id)}`}>
+            <FileText aria-hidden />
+            Export report
+          </Link>
+        </Button>
         <div className="sm:col-span-3">
           <SensorToggles
             sensors={allSensors}
@@ -104,24 +105,20 @@ export function RunBreakdown({
 
       <section aria-labelledby="eval-baselines-h">
         <h3 id="eval-baselines-h" className="px-4 pt-3 pb-2 text-sm font-semibold text-ink">
-          Against the baselines, test split
+          Against the baseline, test split
         </h3>
-        <BaselineTable run={run} baseline={baseline} />
+        <BaselineTable run={run} baseline={baseline} metrics={summaryMetrics(cfg)} />
       </section>
 
       <section aria-labelledby="eval-matrix-h" className="border-t border-rule">
         <h3 id="eval-matrix-h" className="px-4 pt-3 pb-2 text-sm font-semibold text-ink">
-          {spec.label} per sensor and gap, against the linear blend
+          {title(spec)} per sensor and gap, against the linear blend
         </h3>
-        {self ? (
-          <p className="px-4 pb-2 text-xs text-ink-muted">
-            This is the linear-blend baseline itself, so there is no blend value to compare against.
-          </p>
-        ) : null}
+        {self ? <p className="px-4 pb-2 text-xs text-ink-muted">Baseline run</p> : null}
         <div className="overflow-x-auto border-t border-rule" role="region" aria-label="Sensor by gap matrix" tabIndex={0}>
           <table className="w-full text-sm">
             <caption className="sr-only">
-              {spec.label} per sensor and gap for {run.name} against the linear blend
+              {title(spec)} per sensor and gap for {run.name} against the linear blend
             </caption>
             <thead>
               <tr className="border-b border-rule text-left text-xs text-ink-muted">
@@ -144,7 +141,12 @@ export function RunBreakdown({
                     return (
                       <td key={g} className="px-4 py-2 text-right align-top whitespace-nowrap">
                         {c ? (
-                          <MatrixCell model={c.model[metric]} blend={c.blend[metric]} {...spec} />
+                          <MatrixCell
+                            model={c.model[metric]}
+                            blend={c.blend[metric]}
+                            digits={spec.digits}
+                            higher={spec.higher_is_better}
+                          />
                         ) : (
                           <span className="text-ink-muted">not scored</span>
                         )}
@@ -157,25 +159,23 @@ export function RunBreakdown({
           </table>
         </div>
         <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">
-          Each cell: model value, blend value beneath, and the difference marked better or worse (
-          {spec.higher ? "higher" : "lower"} {spec.label} is better).
+          {spec.higher_is_better ? "Higher" : "Lower"} is better
         </p>
       </section>
 
       <section aria-labelledby="eval-degradation-h" className="border-t border-rule p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 id="eval-degradation-h" className="text-sm font-semibold text-ink">
-            Degradation with gap duration, SSIM
+            Degradation with gap duration, {specs.ssim.label}
           </h3>
           <Legend self={self} runName={run.name} dashed />
         </div>
         <p className="mt-1 text-xs text-ink-muted">
-          Higher is better. All sensors share one scale, so slopes compare directly. Training on 10-minute sensors
-          and applying to 30-minute INSAT is the shift this view exposes.
+          {specs.ssim.higher_is_better ? "Higher" : "Lower"} is better. Shared scale.
         </p>
         <div className="mt-3 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
           {sensors.map((s) => (
-            <DegradationChart key={s} sensor={s} cells={shown} domain={domain} />
+            <DegradationChart key={s} sensor={s} label={sensorLabel(s)} cells={shown} domain={domain} />
           ))}
         </div>
       </section>
@@ -183,16 +183,18 @@ export function RunBreakdown({
       <section aria-labelledby="eval-l1-h" className="border-t border-rule p-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h3 id="eval-l1-h" className="text-sm font-semibold text-ink">
-            L1 error (K) by gap duration
+            {title(specs.l1_k)} by gap duration
           </h3>
           <Legend self={self} runName={run.name} />
         </div>
-        <p className="mt-1 text-xs text-ink-muted">Lower is better. All sensors share one scale.</p>
+        <p className="mt-1 text-xs text-ink-muted">
+          {specs.l1_k.higher_is_better ? "Higher" : "Lower"} is better. Shared scale.
+        </p>
         <div className="mt-3 grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
           {sensors.map((s) => (
             <GapBarChart
               key={s}
-              sensor={s}
+              label={sensorLabel(s)}
               max={barMax}
               bars={shown
                 .filter((c: Cell) => c.sensor === s)
@@ -202,15 +204,6 @@ export function RunBreakdown({
         </div>
       </section>
 
-      <section aria-labelledby="eval-missing-h" className="border-t border-rule">
-        <h3 id="eval-missing-h" className="px-4 pt-3 text-sm font-semibold text-ink">
-          Not yet measured
-        </h3>
-        <Unavailable>
-          <span className="block">These spec figures have no source yet and are shown as missing, not estimated:</span>
-          <span className="mt-1 block">{MISSING_FIGURES.join(" · ")}.</span>
-        </Unavailable>
-      </section>
     </div>
   );
 }

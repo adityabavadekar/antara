@@ -1,5 +1,4 @@
-/** Formatting shared by every route. All times render in UTC with a fixed pattern so the
- *  server and the browser produce identical text (no hydration drift from locales). */
+/** Times render in UTC with a fixed pattern so server and browser text match (no hydration drift). */
 
 export function fmtTime(iso: string | null | undefined): string {
   if (!iso) return "-";
@@ -46,18 +45,4 @@ export function fmtDuration(s: number | null | undefined): string {
   if (s === null || s === undefined || Number.isNaN(s)) return "-";
   if (s < 90) return `${Math.round(s)} s`;
   return fmtMinutes(s / 60);
-}
-
-/** Sensor ids from params.yaml, in ingest order. Used only when the API cannot list them. */
-export const DEFAULT_SENSORS = ["goes19", "himawari9", "insat3ds"] as const;
-
-const SENSOR_LABELS: Record<string, string> = {
-  goes19: "GOES-19",
-  himawari9: "Himawari-9",
-  insat3ds: "INSAT-3DS",
-  insat3dr: "INSAT-3DR",
-};
-
-export function sensorLabel(sensor: string): string {
-  return SENSOR_LABELS[sensor] ?? sensor;
 }

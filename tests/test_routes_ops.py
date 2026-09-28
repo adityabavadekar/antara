@@ -1,5 +1,3 @@
-"""Router B against a temporary sqlite MLflow and a synthetic frame index."""
-
 from __future__ import annotations
 
 import base64

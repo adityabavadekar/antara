@@ -1,5 +1,3 @@
-"""Tests for training losses, metrics, and diagnostic figures."""
-
 from __future__ import annotations
 
 import numpy as np

@@ -1,5 +1,3 @@
-"""Drift statistics and the retrain rule, on synthetic arrays."""
-
 from __future__ import annotations
 
 import numpy as np

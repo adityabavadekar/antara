@@ -1,9 +1,4 @@
-"""CF NetCDF output for densified brightness-temperature sequences.
-
-Written one frame at a time along an unlimited `time` axis, so a day of full-disk frames never
-has to sit in memory at once. Shared by `POST /batch/densify` and `antara interpolate-batch`, so
-both produce the same file layout.
-"""
+"""CF NetCDF output, written a frame at a time along an unlimited `time` axis."""
 
 from __future__ import annotations
 
@@ -49,11 +44,7 @@ def write_fields(
     origin: tuple[int, int] = (0, 0),
     attrs: dict[str, Any] | None = None,
 ) -> Path:
-    """One CF file holding several same-grid BT fields, `{name: (array, long_name)}`.
-
-    Used for a single interpolation (t0, t1_pred, t1_truth, t2), where each field is its own
-    variable rather than a step on a time axis.
-    """
+    """One CF file of same-grid BT fields `{name: (array, long_name)}`, each its own variable."""
     import netCDF4
 
     shapes = {a.shape for a, _ in fields.values()}
@@ -83,11 +74,7 @@ def write_fields(
 
 
 class DensifiedNetCDF:
-    """Append-only writer: `append(timestamp, frame, synthesized)` per output frame.
-
-    `synthesized` is recorded per time step (flag 0 observed, 1 interpolated), so a consumer can
-    tell model output from the observations it was made from.
-    """
+    """Append-only writer; `synthesized` flags each step observed (0) or interpolated (1)."""
 
     def __init__(
         self,

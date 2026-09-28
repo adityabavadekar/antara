@@ -8,9 +8,7 @@ import { cn } from "@/lib/utils";
 
 type Rail = { title: string; content: React.ReactNode };
 
-/** The workspace frame shared by Inference and Timeline: controls left, subject centre,
- *  measurements right, either rail collapsible. Below `lg` the columns stack in reading order
- *  and a collapsed rail keeps only its header, so the control that restores it stays put. */
+/** A collapsed rail keeps its header so the control that restores it stays put. */
 export function WorkspaceColumns({
   id,
   left,
@@ -61,7 +59,7 @@ function RailBox({
   return (
     <aside
       aria-labelledby={`${id}-title`}
-      className={cn("min-w-0 border border-rule bg-surface", side === "left" ? "lg:order-first" : "lg:order-last")}
+      className={cn("min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm", side === "left" ? "lg:order-first" : "lg:order-last")}
     >
       <div
         className={cn(

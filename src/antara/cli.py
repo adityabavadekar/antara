@@ -1,5 +1,3 @@
-"""Command-line entrypoints, called by both DVC stages and Airflow tasks."""
-
 from __future__ import annotations
 
 import logging
@@ -172,8 +170,7 @@ def sync(
     for name in sensors:
         if name.startswith("insat"):
             if not (s.mosdac_username and s.mosdac_password):
-                # A failure, not a silent skip: a green task that ingested nothing hides the
-                # missing credential until someone asks why there are no INSAT frames.
+                # Fail, not skip: a green task that ingested nothing hides the missing credential.
                 typer.echo(f"{name}: MOSDAC_USERNAME/MOSDAC_PASSWORD not set, cannot ingest")
                 skipped.append(name)
                 continue
@@ -264,11 +261,7 @@ def sync(
 
 
 def _owner(cfg: dict) -> str:
-    """Kaggle account that owns the published datasets.
-
-    `publish.owner` in params, else `KAGGLE_USERNAME`, else the authenticated CLI's own account,
-    so a clone publishes under whoever is logged in rather than under someone else's name.
-    """
+    """`publish.owner`, else `KAGGLE_USERNAME`, else the authenticated Kaggle CLI account."""
     if owner := cfg.get("owner"):
         return str(owner)
     if owner := os.environ.get("KAGGLE_USERNAME"):
@@ -284,10 +277,7 @@ def _owner(cfg: dict) -> str:
 
 
 def _git_sha(cwd: Path) -> str:
-    """Short HEAD, recorded as lineage in every dataset version.
-
-    The Kaggle payload is a tarball with no `.git`, so an env var or a stamped file wins.
-    """
+    """Short HEAD for lineage; env var or stamped file wins as the Kaggle tarball has no `.git`."""
     import os
     import subprocess
 
@@ -313,10 +303,7 @@ def _publish_sensor(
     dry_run: bool = False,
     quiet: bool = False,
 ) -> str:
-    """Push one sensor's frames, or describe the push when `dry_run`.
-
-    Shared by `publish` and `sync --publish`, so both produce the same slug and notes.
-    """
+    """Push one sensor's frames, or describe the push when `dry_run`."""
     from datetime import UTC, datetime
 
     from antara.config import get_params
@@ -665,12 +652,7 @@ def validate(
 
 
 def _local_frames_root(data_root: Path, sensors: list[str], shim: Path) -> Path:
-    """Present `data_root/frames/<sensor>/` in the Kaggle `antara-<sensor>-frames/` layout.
-
-    `build_frame_cache` reads `<root>/antara-<sensor>-frames/{index.csv,frames/<path>}`. The
-    shim holds an index filtered to frames present on disk (so absent granules are not warned
-    about one by one) and a `frames` symlink to the real folder; no frame is copied.
-    """
+    """Expose local frames in the Kaggle `antara-<sensor>-frames/` layout via a symlink shim."""
     import csv
 
     for sensor in sensors:
@@ -854,8 +836,7 @@ def train(
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if run_name is None:
-        # Unique by default: a fixed name made every automated retrain resume the previous
-        # run's last.pt instead of training afresh.
+        # Unique by default, else an automated retrain resumes the previous run's last.pt.
         from datetime import UTC, datetime
 
         run_name = f"gap-unet-{datetime.now(UTC):%Y%m%d-%H%M}"
@@ -926,8 +907,7 @@ def evaluate(
         path = Path(str(checkpoint))
     model = reg.load_scripted(path, device)
 
-    # Score with the crop size and sensors the version was tested with, so its eval run is
-    # directly comparable with its training run's test metrics.
+    # Use the version's tested crop size and sensors so this run matches its training metrics.
     cfg = load_train_config(f"eval-{alias or path.stem}-{split}")
     cfg = cfg.with_overrides(
         cache_dir=Path(cache_dir) if cache_dir else None,

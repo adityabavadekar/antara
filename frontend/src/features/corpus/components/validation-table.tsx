@@ -1,11 +1,11 @@
 import { TableScroll } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
 import type { SensorCoverage } from "@/lib/api";
-import { fmtMinutes, fmtPct, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtMinutes, fmtPct } from "@/lib/format";
 
-/** Checks the index supports per sensor: cadence completeness, gaps, NaN share and whether
- *  any frame is present locally. Each check is a status with icon, text and colour. */
-export function ValidationTable({ sensors }: { sensors: SensorCoverage[] }) {
+export async function ValidationTable({ sensors }: { sensors: SensorCoverage[] }) {
+  const sensorLabel = await getSensorLabel();
   return (
     <TableScroll label="Validation per sensor">
       <table className="w-full text-sm">
@@ -61,7 +61,7 @@ export function ValidationTable({ sensors }: { sensors: SensorCoverage[] }) {
                   {s.frames_local >= 3 ? (
                     <Status tone="good">{s.frames_local} present</Status>
                   ) : s.frames_local > 0 ? (
-                    <Status tone="warn">{s.frames_local} present, too few for a triplet</Status>
+                    <Status tone="warn">{s.frames_local} present, too few</Status>
                   ) : (
                     <Status tone="bad">None present</Status>
                   )}

@@ -1,7 +1,4 @@
-"""Diagnostic figures logged as run artifacts.
-
-matplotlib is an optional extra, so it is imported inside each function; callers close the figures.
-"""
+"""Diagnostic run figures; matplotlib is an optional extra, so it is imported per function."""
 
 from __future__ import annotations
 

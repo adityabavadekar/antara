@@ -1,9 +1,4 @@
-"""The commands the Airflow DAGs run, end to end on a tiny synthetic corpus and a local MLflow.
-
-One module-scoped pipeline: features builds the cache, a tiny model trains and logs, then the
-DAG commands (register, evaluate, compare, drift-report, validate, interpolate-batch) run
-against it the way the tasks call them.
-"""
+"""DAG commands end to end on a tiny synthetic corpus and a local MLflow."""
 
 from __future__ import annotations
 

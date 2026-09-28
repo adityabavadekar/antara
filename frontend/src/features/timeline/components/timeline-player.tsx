@@ -13,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiDetail, errorMessage, type SensorFrames, type Timeline, type TimelineFrame } from "@/lib/api";
 import { exportTimeline, fmtLocal, isMissingEndpoint, progressText, type Progress } from "@/lib/api-workspace";
-import { fmtClock, fmtNum, fmtTime, sensorLabel } from "@/lib/format";
-import type { SensorOption } from "@/lib/sensors";
+import { useConfig, useSensorLabel } from "@/components/config-provider";
+import { defaultSensor } from "@/lib/config";
+import { fmtClock, fmtNum, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ProgressLine } from "@/features/inference/components/progress-line";
 import { WorkspaceColumns } from "@/features/inference/components/workspace-columns";
@@ -23,10 +24,7 @@ import { useUrlState } from "@/features/inference/lib/url-state";
 import { TickRail } from "@/features/timeline/components/tick-rail";
 
 const COUNTS = [4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
-const SIZES = [256, 384, 512] as const;
-/** Playback rate in minutes of sequence per wall-clock second. Holding this fixed makes
- *  native-only and densified playback cover the same time in the same wall time, so the
- *  comparison isolates smoothness. */
+/** Fixed so native-only and densified playback span the same time, isolating smoothness. */
 const RATES = [30, 60, 120, 240] as const;
 const LATEST = "__latest__";
 
@@ -37,23 +35,16 @@ type FramesList = { sensor: string; times: string[]; error: string | null };
 
 const keyOf = (q: Query) => `${q.sensor}|${q.start ?? ""}|${q.count}|${q.size}`;
 
-export function TimelinePlayer({
-  sensors,
-  sensorNote,
-  params,
-}: {
-  sensors: SensorOption[];
-  sensorNote: string | null;
-  params: Record<string, string>;
-}) {
-  const initialSensor = sensors.some((s) => s.id === params.sensor)
-    ? params.sensor
-    : (sensors.find((s) => s.id === "insat3ds")?.id ?? sensors[0]?.id ?? "insat3ds");
+export function TimelinePlayer({ params }: { params: Record<string, string> }) {
+  const sensorLabel = useSensorLabel();
+  const cfg = useConfig();
+  const { sensors, crop } = cfg;
+  const initialSensor = sensors.some((s) => s.id === params.sensor) ? params.sensor : defaultSensor(cfg);
   const initialQuery: Query = {
     sensor: initialSensor,
     start: params.start && !Number.isNaN(Date.parse(params.start)) ? params.start : null,
     count: intParam(params.count, COUNTS) ?? 6,
-    size: intParam(params.size, SIZES) ?? 384,
+    size: intParam(params.size, crop.sizes) ?? crop.timeline_default,
   };
   const [draft, setDraft] = useState<Query>(initialQuery);
   const [query, setQuery] = useState<Query>(initialQuery);
@@ -81,7 +72,6 @@ export function TimelinePlayer({
     };
   }, [query, reqKey]);
 
-  // Local frames for the start picker, newest first.
   useEffect(() => {
     let live = true;
     apiDetail<SensorFrames>(`/v1/frames/${encodeURIComponent(draft.sensor)}?limit=500`)
@@ -161,7 +151,7 @@ export function TimelinePlayer({
             label="Crop size"
             value={String(draft.size)}
             onValueChange={(v) => setDraft((d) => ({ ...d, size: Number(v) }))}
-            options={SIZES.map((s) => ({ value: String(s), label: `${s} px` }))}
+            options={crop.sizes.map((s) => ({ value: String(s), label: `${s} px` }))}
           />
         </div>
         <Button type="submit" className="w-full" disabled={loading} aria-describedby="tl-load-status">
@@ -170,18 +160,16 @@ export function TimelinePlayer({
         <div id="tl-load-status" aria-live="polite" className="space-y-2 text-xs text-ink-muted">
           {loading ? (
             <ProgressLine
-              label={`Densifying ${query.count} ${sensorLabel(query.sensor)} frames: ${query.count - 1} model runs on the server`}
+              label={`Densifying ${query.count} ${sensorLabel(query.sensor)} frames`}
               fraction={null}
             />
           ) : null}
-          {loading ? <p>Disabled: a sequence is loading.</p> : null}
           {!listLoading && list?.error ? (
             <Status tone="bad" className="whitespace-normal">Start list unavailable: {list.error}</Status>
           ) : null}
           {!listLoading && !list?.error && !times.length ? (
-            <p>No local frames for {sensorLabel(draft.sensor)}; only &ldquo;latest&rdquo; is offered. Run the ingest DAG to fetch frames.</p>
+            <p>No local frames; latest only</p>
           ) : null}
-          {sensorNote ? <p>Sensor list from params.yaml; the corpus index could not be read ({sensorNote}).</p> : null}
         </div>
       </form>
       <KeyHints />
@@ -210,28 +198,23 @@ export function TimelinePlayer({
           right={{
             title: "Frame",
             content: (
-              <p className="px-3 py-3 text-sm text-ink-muted">
-                No sequence loaded. Frame details, provenance and export appear once a sequence loads.
-              </p>
+              <p className="px-3 py-3 text-sm text-ink-muted">No sequence loaded</p>
             ),
           }}
         >
           <div aria-live="polite" aria-busy={loading}>
             {loading ? (
-              <div className="space-y-3 border border-rule bg-surface p-4">
-                <ProgressLine label="Densifying the sequence on the server" fraction={null} />
-                <Skeleton className="mx-auto aspect-square w-full max-w-lg rounded-none" />
+              <div className="space-y-3 rounded-xl border bg-card p-4 shadow-sm">
+                <ProgressLine label="Densifying" fraction={null} />
+                <Skeleton className="mx-auto aspect-square w-full max-w-lg" />
               </div>
             ) : loaded?.error ? (
               <Panel title="Sequence unavailable" id="tl-error">
-                <Unavailable>{loaded.error}. Pick another sensor or start time on the left and load again.</Unavailable>
+                <Unavailable>{loaded.error}</Unavailable>
               </Panel>
             ) : (
               <Panel title="No frames" id="tl-empty">
-                <Unavailable>
-                  The API returned an empty sequence for {sensorLabel(query.sensor)}. Choose an earlier start, or fetch
-                  frames with the ingest DAG.
-                </Unavailable>
+                <Unavailable>Empty sequence</Unavailable>
               </Panel>
             )}
           </div>
@@ -244,18 +227,17 @@ export function TimelinePlayer({
 function KeyHints() {
   return (
     <section aria-labelledby="tl-keys" className="p-3 text-xs text-ink-muted">
-      <h3 id="tl-keys" className="mb-1.5 flex items-center gap-1.5 font-semibold text-ink uppercase">
+      <h3 id="tl-keys" className="mb-1.5 flex items-center gap-1.5 font-medium">
         <Keyboard aria-hidden className="size-3.5" /> Keyboard
       </h3>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
-        <dt><kbd className="border border-rule px-1 font-mono">←</kbd> <kbd className="border border-rule px-1 font-mono">→</kbd></dt>
+        <dt><kbd className="rounded border bg-muted px-1 font-mono">←</kbd> <kbd className="rounded border bg-muted px-1 font-mono">→</kbd></dt>
         <dd>Previous, next frame</dd>
-        <dt><kbd className="border border-rule px-1 font-mono">Space</kbd></dt>
+        <dt><kbd className="rounded border bg-muted px-1 font-mono">Space</kbd></dt>
         <dd>Play or pause</dd>
-        <dt><kbd className="border border-rule px-1 font-mono">Home</kbd> <kbd className="border border-rule px-1 font-mono">End</kbd></dt>
+        <dt><kbd className="rounded border bg-muted px-1 font-mono">Home</kbd> <kbd className="rounded border bg-muted px-1 font-mono">End</kbd></dt>
         <dd>First, last frame</dd>
       </dl>
-      <p className="mt-1.5">Active anywhere on the page except while typing or in a menu.</p>
     </section>
   );
 }
@@ -279,6 +261,7 @@ function Player({
   onView: (v: View) => void;
   loading: boolean;
 }) {
+  const sensorLabel = useSensorLabel();
   const all = data.frames;
   const [currentT, setCurrentT] = useState(() => all[Math.min(all.length - 1, Math.max(0, initialIndex))].t);
   const [playing, setPlaying] = useState(false);
@@ -428,10 +411,10 @@ function Player({
             </div>
             <figcaption className="mx-auto mt-2 max-w-xl text-xs text-ink-muted">
               {frame.kind === "interpolated" && sources.length === 2
-                ? `Synthesized from the native frames at ${sources.map(fmtClock).join(" and ")} UTC; both are marked on the rail.`
+                ? `Interpolated from ${sources.map(fmtClock).join(" and ")} UTC`
                 : frame.kind === "native"
-                  ? "Observed by the sensor."
-                  : "Synthesized frame."}
+                  ? "Observed"
+                  : "Interpolated"}
             </figcaption>
           </figure>
 
@@ -473,7 +456,7 @@ function Player({
 
             <fieldset className="min-w-0">
               <legend className="mb-1 text-xs text-ink-muted">Cadence</legend>
-              <div className="flex flex-wrap border border-rule">
+              <div className="flex flex-wrap overflow-hidden rounded-md border">
                 <CadenceOption
                   checked={view.cadence === "native"}
                   onSelect={() => onView({ ...view, i: allIdx, cadence: "native" })}
@@ -491,14 +474,12 @@ function Player({
                   disabled
                   onSelect={() => undefined}
                   label={`${fmtNum(second, second % 1 ? 1 : 0)} min`}
-                  sub="needs a second densification pass"
+                  sub="second pass"
                 />
               </div>
             </fieldset>
-            <p className="basis-full text-xs text-ink-muted">
-              {step} min per step, {fmtNum(intervalMs, 0)} ms per frame at this speed. Playback never starts on its
-              own. Shortcuts: <kbd className="font-mono">Space</kbd> play, <kbd className="font-mono">←</kbd>/
-              <kbd className="font-mono">→</kbd> step, <kbd className="font-mono">Home</kbd>/<kbd className="font-mono">End</kbd>.
+            <p className="basis-full text-xs text-ink-muted tabular">
+              {step} min per step · {fmtNum(intervalMs, 0)} ms per frame
             </p>
           </div>
 
@@ -551,7 +532,7 @@ function CadenceOption({
       <span>
         <span className="block tabular">{label}</span>
         <span className={cn("block max-w-[11rem] text-xs", checked ? "text-primary-foreground" : "text-ink-muted")}>
-          {disabled ? `Disabled: ${sub}` : sub}
+          {disabled ? `${sub}, unavailable` : sub}
         </span>
       </span>
     </label>
@@ -603,15 +584,15 @@ function FrameRail({
 
   const blocker =
     exp.kind === "error" && exp.needsApi
-      ? `Needs API update: GET /v1/timeline/${data.sensor}/export is not on this API`
+      ? "Needs API v2"
       : exp.kind === "busy"
-        ? "An export is in progress"
+        ? "Export in progress"
         : null;
 
   return (
     <div className="divide-y divide-rule text-sm">
       <section aria-labelledby="tl-f-now" className="space-y-1.5 p-3">
-        <h3 id="tl-f-now" className="text-xs font-semibold text-ink uppercase">Current frame</h3>
+        <h3 id="tl-f-now" className="text-xs font-medium text-muted-foreground">Current frame</h3>
         <FrameKind kind={frame.kind} />
         <p className="font-mono text-base text-ink tabular">{fmtTime(frame.t)}</p>
         <p className="text-xs text-ink-muted">{fmtLocal(frame.t)}</p>
@@ -619,20 +600,19 @@ function FrameRail({
       </section>
 
       <section aria-labelledby="tl-f-prov" className="space-y-1.5 p-3">
-        <h3 id="tl-f-prov" className="text-xs font-semibold text-ink uppercase">Provenance</h3>
+        <h3 id="tl-f-prov" className="text-xs font-medium text-muted-foreground">Provenance</h3>
         {frame.kind === "interpolated" ? (
           sources.length === 2 ? (
-            <p className="text-ink">
-              Synthesized by the model from the native frames at{" "}
-              <span className="font-mono tabular">{fmtClock(sources[0])}</span> and{" "}
-              <span className="font-mono tabular">{fmtClock(sources[1])}</span> UTC, marked &ldquo;source&rdquo; on the rail.
+            <p>
+              Interpolated from <span className="font-mono tabular">{fmtClock(sources[0])}</span> and{" "}
+              <span className="font-mono tabular">{fmtClock(sources[1])}</span> UTC
             </p>
           ) : (
-            <p className="text-ink-muted">Source frames are outside this sequence.</p>
+            <p className="text-ink-muted">Sources outside sequence</p>
           )
         ) : feeds.length ? (
-          <p className="text-ink">
-            Observed. Input to the interpolated frame{feeds.length > 1 ? "s" : ""} at{" "}
+          <p>
+            Observed. Input to{" "}
             {feeds.map((t, i) => (
               <span key={t}>
                 {i ? " and " : ""}
@@ -642,12 +622,12 @@ function FrameRail({
             UTC.
           </p>
         ) : (
-          <p className="text-ink">Observed. No interpolated neighbour: the adjacent gap was skipped or this is the only frame.</p>
+          <p>Observed</p>
         )}
       </section>
 
       <section aria-labelledby="tl-f-seq">
-        <h3 id="tl-f-seq" className="px-3 pt-3 pb-1 text-xs font-semibold text-ink uppercase">Sequence</h3>
+        <h3 id="tl-f-seq" className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">Sequence</h3>
         <dl className="divide-y divide-rule">
           <Fact k="Frames">{nNative} native + {nInterp} interpolated</Fact>
           <Fact k="Crop">
@@ -664,7 +644,7 @@ function FrameRail({
       </section>
 
       <section aria-labelledby="tl-f-skip" className="p-3">
-        <h3 id="tl-f-skip" className="mb-1.5 text-xs font-semibold text-ink uppercase">Skipped pairs ({skipped.length})</h3>
+        <h3 id="tl-f-skip" className="mb-1.5 text-xs font-medium text-muted-foreground">Skipped pairs ({skipped.length})</h3>
         {skipped.length ? (
           <ul className="space-y-1.5">
             {skipped.map((s) => (
@@ -672,17 +652,17 @@ function FrameRail({
                 <span className="font-mono text-ink tabular">
                   {fmtClock(s.t0)} → {fmtClock(s.t2)}
                 </span>
-                <span className="block text-ink-muted">{s.reason}: not interpolated, a granule is missing</span>
+                <span className="block text-ink-muted">{s.reason}</span>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="text-xs text-ink-muted">None: every consecutive pair was one cadence apart and got a synthesized midpoint.</p>
+          <p className="text-xs text-ink-muted">None</p>
         )}
       </section>
 
       <section aria-labelledby="tl-f-export" className="space-y-2 p-3">
-        <h3 id="tl-f-export" className="text-xs font-semibold text-ink uppercase">Export sequence</h3>
+        <h3 id="tl-f-export" className="text-xs font-medium text-muted-foreground">Export sequence</h3>
         <div className="grid grid-cols-2 gap-2">
           <Button type="button" variant="outline" disabled={blocker !== null} aria-describedby="tl-export-status" onClick={() => void doExport("gif")}>
             <Download aria-hidden /> GIF
@@ -697,19 +677,17 @@ function FrameRail({
               label={
                 exp.progress
                   ? progressText(exp.progress, `Downloading ${exp.format.toUpperCase()}`)
-                  : `Server is rendering the ${exp.format === "gif" ? "animation" : "NetCDF file"}; this reruns the densification`
+                  : `Rendering ${exp.format === "gif" ? "GIF" : "NetCDF"}`
               }
               fraction={exp.progress?.total ? exp.progress.loaded / exp.progress.total : null}
             />
           ) : blocker ? (
-            <p>Disabled: {blocker}.</p>
+            <p>{blocker}</p>
           ) : exp.kind === "done" ? (
             <Status tone="good">Saved {exp.name}</Status>
           ) : exp.kind === "error" ? (
             <Status tone="bad" className="whitespace-normal">{exp.message}</Status>
-          ) : (
-            <p>GIF: thermal colormap, frame labels burned in, interpolated frames marked. NetCDF: time axis with a synthesized flag.</p>
-          )}
+          ) : null}
         </div>
       </section>
 

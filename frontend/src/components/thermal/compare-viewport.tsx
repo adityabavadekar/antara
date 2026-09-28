@@ -22,7 +22,6 @@ import { LabeledSelect } from "@/components/layout/labeled-select";
 import { ColormapLegend } from "@/components/thermal/colormap-legend";
 import {
   COLORMAPS,
-  classifyTemperature,
   decodeBtArray,
   kelvinAt,
   kelvinToCelsius,
@@ -46,7 +45,9 @@ import {
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { fmtTime, sensorLabel } from "@/lib/format";
+import { useConfig, useSensorLabel } from "@/components/config-provider";
+import { classifyTemperature, type SensorLabeler } from "@/lib/config";
+import { fmtTime } from "@/lib/format";
 import type { InterpolateResult } from "@/lib/api-workspace";
 import { cn } from "@/lib/utils";
 
@@ -70,13 +71,7 @@ function subscribeFullscreen(cb: () => void) {
   return () => document.removeEventListener("fullscreenchange", cb);
 }
 
-/** Five ways to compare a synthesized midpoint with its inputs and the observed truth: side by
- *  side, a swipe between T̂1 and T1, the |T̂1 − T1| error map, the local SSIM map, and a motion
- *  loop T0 → T̂1 → T2. Every tile shares one zoom and pan and one pixel probe, so a feature can
- *  be followed across frames. With 8-bit arrays in the response, frames render client side
- *  through a selectable colormap and the probe reads kelvin; without them the server PNGs are
- *  shown and the probe reports position only. Mode and colormap are controlled so the parent
- *  can keep them in the URL. */
+/** Without 8-bit arrays the server PNGs show and the probe reports position only. */
 export function CompareViewport({
   result,
   busy,
@@ -101,6 +96,7 @@ export function CompareViewport({
   const [swipe, setSwipe] = useState(50);
   const [view, setView] = useState<ZoomView>(ZOOM_IDENTITY);
   const rootRef = useRef<HTMLDivElement>(null);
+  const sensorLabel = useSensorLabel();
 
   const fullscreen = useSyncExternalStore(
     subscribeFullscreen,
@@ -113,7 +109,7 @@ export function CompareViewport({
     () => true,
   );
 
-  const frames = useMemo(() => buildFrames(result), [result]);
+  const frames = useMemo(() => buildFrames(result, sensorLabel), [result, sensorLabel]);
   const byKey = Object.fromEntries(frames.map((f) => [f.key, f])) as Record<Frame["key"], Frame>;
   const pred = byKey.pred;
   const truth = byKey.truth;
@@ -145,10 +141,10 @@ export function CompareViewport({
   const effectiveMode: ViewMode =
     (needsTruth && !hasTruth) || (mode === "ssim" && !ssimLayer) ? "side" : mode;
 
-  const truthReason = "Needs the observed midpoint T1, which is not on disk for this pair";
+  const truthReason = "No observed T1";
   const ssimReason = !hasTruth
     ? truthReason
-    : "Needs API update: this API returns no images.ssim_map";
+    : "Needs API v2";
 
   async function toggleFullscreen() {
     try {
@@ -172,20 +168,20 @@ export function CompareViewport({
     >
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule p-3">
         <Tabs value={effectiveMode} onValueChange={(v) => onModeChange(v as ViewMode)}>
-          <TabsList aria-label="Comparison mode" className="h-auto flex-wrap rounded-none">
-            <TabsTrigger value="side" className="rounded-none">
+          <TabsList aria-label="Comparison mode" className="h-auto flex-wrap">
+            <TabsTrigger value="side">
               <Columns2 aria-hidden /> Side by side
             </TabsTrigger>
-            <TabsTrigger value="swipe" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : truthReason}>
+            <TabsTrigger value="swipe" disabled={!hasTruth} title={hasTruth ? undefined : truthReason}>
               <SplitSquareHorizontal aria-hidden /> Swipe
             </TabsTrigger>
-            <TabsTrigger value="diff" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : truthReason}>
+            <TabsTrigger value="diff" disabled={!hasTruth} title={hasTruth ? undefined : truthReason}>
               <Flame aria-hidden /> Error map
             </TabsTrigger>
-            <TabsTrigger value="ssim" disabled={!ssimLayer} className="rounded-none" title={ssimLayer ? undefined : ssimReason}>
+            <TabsTrigger value="ssim" disabled={!ssimLayer} title={ssimLayer ? undefined : ssimReason}>
               <Grid2x2Check aria-hidden /> SSIM map
             </TabsTrigger>
-            <TabsTrigger value="motion" className="rounded-none">
+            <TabsTrigger value="motion">
               <Film aria-hidden /> Motion
             </TabsTrigger>
           </TabsList>
@@ -254,25 +250,24 @@ export function CompareViewport({
           {fullscreen ? "Exit fullscreen" : "Fullscreen"}
         </Button>
         <p className="ml-auto text-xs text-ink-muted">
-          Wheel or <kbd className="font-mono">+</kbd>/<kbd className="font-mono">−</kbd> to zoom,
-          drag to pan, <kbd className="font-mono">0</kbd> resets
-          {onPick ? ". Click re-centres the crop" : pickHint ? `. ${pickHint}` : ""}
+          Wheel or <kbd className="font-mono">+</kbd>/<kbd className="font-mono">−</kbd>: zoom · drag: pan ·{" "}
+          <kbd className="font-mono">0</kbd>: reset
+          {onPick ? " · click: re-centre" : pickHint ? ` · ${pickHint}` : ""}
         </p>
       </div>
 
       {!hasTruth ? (
         <p className="border-b border-rule px-4 py-2 text-xs text-ink-muted">
-          Swipe, error map and SSIM map need the observed midpoint T1, which is not available for these frames.
+          No observed T1: swipe and error maps unavailable
         </p>
       ) : !ssimLayer ? (
         <p className="border-b border-rule px-4 py-2 text-xs text-ink-muted">
-          SSIM map needs API update: the connected API does not return <code className="font-mono">images.ssim_map</code>.
+          SSIM map: needs API v2
         </p>
       ) : null}
       {!hasArrays ? (
         <p className="border-b border-rule px-4 py-2 text-xs text-ink-muted">
-          The response carried no pixel arrays, so frames are the server-rendered images: the
-          colormap is fixed and the probe reports position only.
+          No pixel arrays: fixed colormap, position-only probe
         </p>
       ) : null}
 
@@ -508,7 +503,6 @@ function MotionLoop({
                 setPlaying(false);
                 setAt(f.key);
               }}
-              className="rounded-none"
             >
               {f.key === "pred" ? "T̂1" : f.key === "truth" ? "T1" : f.key.toUpperCase()}
             </Button>
@@ -526,8 +520,8 @@ function MotionLoop({
             Include observed T1
             <span className="block text-xs text-ink-muted">
               {frames.find((f) => f.key === "truth")?.layer
-                ? "Loops T0 → T̂1 → T1 → T2 to see where the model departs"
-                : "Unavailable: no observed midpoint for these frames"}
+                ? "Loop T0, T̂1, T1, T2"
+                : "No observed T1"}
             </span>
           </span>
         </label>
@@ -548,6 +542,7 @@ function ProbeReadout({
   result: InterpolateResult;
   hasArrays: boolean;
 }) {
+  const cfg = useConfig();
   const pred = frames.find((f) => f.key === "pred")!;
   const truth = frames.find((f) => f.key === "truth")!;
   const grid = pred.codes ?? (pred.layer ? layerSize(pred.layer) : null);
@@ -557,7 +552,7 @@ function ProbeReadout({
   if (!probe || !grid) {
     body = (
       <p className="text-ink-muted">
-        Hover a frame, or focus one and use the arrow keys, to read the pixel in every frame.
+        Hover or focus a frame to probe a pixel
       </p>
     );
   } else {
@@ -594,7 +589,7 @@ function ProbeReadout({
                         <td className="py-1 pr-4 text-right whitespace-nowrap tabular">
                           {Number.isFinite(k) ? kelvinToCelsius(k).toFixed(1) : "-"}
                         </td>
-                        <td className="py-1 text-xs text-ink-muted">{classifyTemperature(k)}</td>
+                        <td className="py-1 text-xs text-ink-muted">{classifyTemperature(cfg, k)}</td>
                       </tr>
                     );
                   })}
@@ -612,7 +607,7 @@ function ProbeReadout({
             </table>
           </div>
         ) : (
-          <p className="mt-1 text-ink-muted">Values need the pixel arrays, which this response did not include.</p>
+          <p className="mt-1 text-ink-muted">No pixel arrays</p>
         )}
       </>
     );
@@ -629,7 +624,7 @@ function ProbeReadout({
   );
 }
 
-function buildFrames(r: InterpolateResult): Frame[] {
+function buildFrames(r: InterpolateResult, sensorLabel: SensorLabeler): Frame[] {
   const who = r.sensor ? sensorLabel(r.sensor) : "Uploaded frames";
   const where = `${who}, ${r.crop.size} px crop at row ${r.crop.row}, col ${r.crop.col}`;
   const arr = r.arrays ?? null;

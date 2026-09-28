@@ -21,8 +21,7 @@ function subscribeVisibility(cb: () => void) {
   return () => document.removeEventListener("visibilitychange", cb);
 }
 
-/** Poll a GET endpoint every `intervalMs`, pausing while the tab is hidden and refreshing
- *  as soon as it is visible again. `intervalMs` 0 fetches once. */
+/** Pauses while the tab is hidden and refreshes on return; `intervalMs` 0 fetches once. */
 export function usePoll<T>(path: string, intervalMs = 15_000): PollState<T> {
   const [result, setResult] = useState<Probe<T> | null>(null);
   const [last, setLast] = useState<T | null>(null);

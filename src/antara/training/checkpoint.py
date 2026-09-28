@@ -1,9 +1,4 @@
-"""Resume and best-model checkpoints for a training run.
-
-`last.pt` holds everything a killed run needs to continue as if it never stopped: weights,
-optimizer, LR schedule, AMP scaler, the sampling RNG, loop counters and the MLflow run id.
-Writes are atomic because Kaggle and preemptible GPUs kill processes mid-save.
-"""
+"""Resume (`last.pt`) and best-model checkpoints, written atomically: Kaggle kills mid-save."""
 
 from __future__ import annotations
 

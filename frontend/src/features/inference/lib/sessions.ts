@@ -5,8 +5,7 @@ import { useSyncExternalStore } from "react";
 import type { ColormapName } from "@/components/thermal/colormap";
 import type { ViewMode } from "@/components/thermal/compare-viewport";
 
-/** One finished run, enough to rebuild its view. Upload runs are listed but cannot reload,
- *  since the files never leave the browser session. */
+/** Upload runs are listed but cannot reload: their files never leave the browser session. */
 export type Session = {
   id: string;
   at: string;

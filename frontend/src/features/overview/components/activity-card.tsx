@@ -11,13 +11,13 @@ const TONE: Record<string, Tone> = { ok: "good", failed: "bad", running: "pendin
 const WORD: Record<string, string> = { ok: "Succeeded", failed: "Failed", running: "Running", info: "Info" };
 const KIND: Record<string, string> = { run: "Run", model_version: "Registered", alias: "Alias" };
 
-/** Promotions, runs and registrations from MLflow, newest first. Refreshed every minute. */
-export function ActivityCard() {
+export function ActivityCard({ className }: { className?: string }) {
   const res = usePoll<Activity>("/v1/activity?limit=12", 60_000);
   const items = res.result?.state === "ok" && res.result.data.available !== false ? (res.result.data.items ?? []) : null;
 
   return (
-    <Panel title="Recent activity" id="overview-activity">
+    <Panel title="Recent activity" id="overview-activity"
+      className={className}>
       {!res.result ? (
         <p className="px-4 py-3 text-sm" role="status">
           <Status tone="pending" bare>
@@ -27,13 +27,9 @@ export function ActivityCard() {
       ) : (
         <ProbeNotice result={res.result} endpoint="GET /v1/activity" label="Activity" />
       )}
-      {items && !items.length ? (
-        <EmptyState fix="run a training or evaluation (task train) so MLflow records it.">
-          MLflow has no runs or model versions in the experiment yet.
-        </EmptyState>
-      ) : null}
+      {items && !items.length ? <EmptyState>No activity</EmptyState> : null}
       {items?.length ? (
-        <ol className="divide-y divide-rule text-sm">
+        <ol className="divide-y border-t text-sm">
           {items.map((it, i) => (
             <li key={`${it.t}-${i}`} className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-2">
               <span className="pt-0.5">
@@ -54,9 +50,6 @@ export function ActivityCard() {
           ))}
         </ol>
       ) : null}
-      <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">
-        Ingest runs and validation failures are recorded by Airflow, which the API does not read yet.
-      </p>
     </Panel>
   );
 }

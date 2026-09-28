@@ -1,11 +1,4 @@
-"""Day-long densification: every consecutive frame pair gets its synthesized middle frame.
-
-Memory: at most two full-disk frames are held (the pair), plus one synthesized frame. The model
-runs on overlapping tiles rather than the whole disk, because a width-32 GapUNet on a 2816x2805
-INSAT disk needs several GB of activations; on 512 px tiles it stays in the low hundreds of MB,
-and the output keeps the native grid (no downsampling or cropping). Each tile carries a margin
-that is discarded, so tile seams do not show.
-"""
+"""Day-long densification on overlapping tiles: whole-disk GapUNet activations need several GB."""
 
 from __future__ import annotations
 
@@ -37,10 +30,7 @@ class DayFrames:
 
 
 def day_frames(index_path: Path, day: date, cadence_min: float, tolerance_min: float) -> DayFrames:
-    """Local frames from `day` 00:00 to the next 00:00 inclusive, and the pairs to densify.
-
-    A pair whose spacing is not one cadence step spans a missing granule, and is skipped.
-    """
+    """Local frames for `day` (both midnights) and the pairs to densify; gap-spanning pairs skip."""
     from antara.data.eda import read_index
 
     start = datetime.combine(day, time(), tzinfo=UTC)

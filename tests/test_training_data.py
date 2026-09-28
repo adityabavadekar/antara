@@ -1,5 +1,3 @@
-"""Tests for the training frame cache, triplet splits and crop sampling."""
-
 from __future__ import annotations
 
 import csv

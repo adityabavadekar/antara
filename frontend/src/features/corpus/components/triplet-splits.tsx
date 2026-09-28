@@ -1,21 +1,19 @@
 import { TableScroll } from "@/components/layout/panel";
 import type { SensorCoverage } from "@/lib/api";
-import { fmtInt, fmtPct, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtInt, fmtPct } from "@/lib/format";
 
 type SplitCount = { split: string; sensor: string; gap_min: number; n: number };
 
-/** Triplets per gap duration: what the corpus index yields, and how the served model's
- *  training run divided them into train / val / test. The train-to-test ratio per gap is what
- *  the domain-shift analysis (10-min sensors applied to 30-min INSAT) rests on. */
-export function TripletSplits({
+/** The per-gap train-to-test ratio underpins the domain-shift analysis (10-min sensors to INSAT). */
+export async function TripletSplits({
   sensors,
   splits,
-  runName,
 }: {
   sensors: SensorCoverage[];
   splits: SplitCount[];
-  runName: string | null;
 }) {
+  const sensorLabel = await getSensorLabel();
   const key = (s: string, g: number) => `${s}|${g}`;
   const bySplit = new Map<string, Record<string, number>>();
   for (const c of splits) {
@@ -48,7 +46,7 @@ export function TripletSplits({
             <tr className="border-b border-rule text-left text-xs text-ink-muted">
               <th scope="col" className="px-4 py-2 font-medium">Sensor</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Gap</th>
-              <th scope="col" className="px-4 py-2 text-right font-medium">In corpus index</th>
+              <th scope="col" className="px-4 py-2 text-right font-medium">Corpus</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Train</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Val</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Test</th>
@@ -67,7 +65,7 @@ export function TripletSplits({
                     {sensorLabel(r.sensor)}
                   </th>
                   <td className="px-4 py-2 text-right tabular">{r.gap} min</td>
-                  <td className="px-4 py-2 text-right tabular">{r.corpus != null ? fmtInt(r.corpus) : <span className="text-ink-muted">not in index</span>}</td>
+                  <td className="px-4 py-2 text-right tabular">{r.corpus != null ? fmtInt(r.corpus) : <span className="text-ink-muted">-</span>}</td>
                   <td className="px-4 py-2 text-right tabular">{cell(sp?.train)}</td>
                   <td className="px-4 py-2 text-right tabular">{cell(sp?.val)}</td>
                   <td className="px-4 py-2 text-right tabular">{cell(sp?.test)}</td>
@@ -78,12 +76,6 @@ export function TripletSplits({
           </tbody>
         </table>
       </TableScroll>
-      <p className="border-t border-rule px-4 py-2.5 text-xs text-ink-muted">
-        {has
-          ? `Split counts are the triplets_<split>_<sensor>_gap<g> parameters logged by the training run behind the served model (${runName ?? "unknown run"}); the split is chronological by event window. Corpus counts are recomputed from the current index, so they can exceed what training saw.`
-          : "Split counts: not logged. The served model's run has no triplets_<split>_<sensor>_gap<g> parameters, or the registry is unreachable. Retrain with the current trainer to log them."}{" "}
-        Gaps whose half is not a multiple of the sensor cadence cannot form triplets and are omitted.
-      </p>
     </>
   );
 }

@@ -2,9 +2,7 @@
 
 import { useEffect } from "react";
 
-/** Mirrors view state into the query string with replaceState, so the address bar is always a
- *  shareable link to the current view without adding a history entry per change. Next.js
- *  keeps `useSearchParams` in sync with native history calls. */
+/** replaceState keeps the URL shareable without a history entry per change; Next syncs `useSearchParams`. */
 export function useUrlState(params: Record<string, string | number | null | undefined>) {
   const key = JSON.stringify(params);
   useEffect(() => {

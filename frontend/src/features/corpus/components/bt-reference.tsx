@@ -1,7 +1,8 @@
 import { TableScroll } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
 import type { SensorMonitoring } from "@/lib/api";
-import { fmtNum, fmtPct, sensorLabel } from "@/lib/format";
+import { getConfig, getSensorLabel } from "@/lib/config";
+import { fmtNum, fmtPct } from "@/lib/format";
 
 type Ref = NonNullable<SensorMonitoring["reference"]>;
 
@@ -9,11 +10,10 @@ const W = 520;
 const ROW = 34;
 const M = { left: 92, right: 16, top: 22, bottom: 26 };
 
-/** Brightness temperature per sensor against the reference the drift test uses. The wide
- *  band is the reference frame's pixel spread (mean +/- std); the narrow band is where a
- *  served frame's mean may fall before the z-test calls drift (mean +/- z x frame-to-frame
- *  spread); the diamond is the live mean over recent served predictions. */
-export function BtReference({ sensors }: { sensors: SensorMonitoring[] }) {
+/** Wide band: reference pixel spread; narrow band: the z-test's no-drift range; diamond: live mean. */
+export async function BtReference({ sensors }: { sensors: SensorMonitoring[] }) {
+  const sensorLabel = await getSensorLabel();
+  const cloudK = (await getConfig())?.cloud_threshold_k;
   const rows = sensors.filter((s) => s.reference?.bt_mean_k != null);
   if (!rows.length) return null;
 
@@ -104,7 +104,7 @@ export function BtReference({ sensors }: { sensors: SensorMonitoring[] }) {
               <th scope="col" className="px-4 py-2 text-right font-medium">Mean BT</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Pixel std</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Frame spread</th>
-              <th scope="col" className="px-4 py-2 text-right font-medium">Cloud &lt;240 K</th>
+              <th scope="col" className="px-4 py-2 text-right font-medium">Cloud &lt;{cloudK} K</th>
               <th scope="col" className="px-4 py-2 text-right font-medium">Live mean</th>
               <th scope="col" className="px-4 py-2 font-medium">Drift</th>
             </tr>

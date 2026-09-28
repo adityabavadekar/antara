@@ -1,18 +1,3 @@
-"""Production-grade inference pipeline for Antara thermal-IR frame interpolation.
-
-Designed to be zero-change when moving from baseline to trained neural checkpoints:
-- Clean Model abstraction (ModelInterface) with PyTorch tensor contract:
-    input:  (B, 1, H, W) in normalized [0, 1] range
-    output: (B, 1, H, W) in normalized [0, 1] range
-- Automatic checkpoint discovery (checks `checkpoints/champion.pt` or configured path).
-- High-performance MotionFlowInterpolator baseline used when no checkpoint exists.
-- Robust pre/post-processing:
-    * Handles NaN / off-disk masks without numerical corruption.
-    * Physical Kelvin bounds validation and clamping (150 - 350 K).
-    * Dynamic normalization to [0, 1] and physical denormalization.
-    * Real-time metrics calculation (SSIM, PSNR, Kelvin MAE) against ground truth.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -44,25 +29,17 @@ DEFAULT_NORM_MIN_K = 180.0
 DEFAULT_NORM_MAX_K = 330.0
 
 
-# ---------------------------------------------------------------------------
-# Utility Functions
-# ---------------------------------------------------------------------------
-
-
 def array_to_b64(arr: np.ndarray) -> str:
-    """Encode float32 array bytes to base64 string."""
     contiguous = np.ascontiguousarray(arr, dtype=np.float32)
     return base64.b64encode(contiguous.tobytes()).decode("ascii")
 
 
 def b64_to_array(b64_str: str, shape: tuple[int, int]) -> np.ndarray:
-    """Decode base64 string back to 2D float32 array."""
     raw_bytes = base64.b64decode(b64_str)
     return np.frombuffer(raw_bytes, dtype=np.float32).reshape(shape)
 
 
 def clean_and_validate_bt(arr: np.ndarray) -> np.ndarray:
-    """Validate 2D array and ensure temperatures are in physical bounds."""
     out = np.asarray(arr, dtype=np.float32)
     while out.ndim > 2:
         out = out.squeeze(0)
@@ -127,25 +104,13 @@ def compute_metrics(pred: np.ndarray, target: np.ndarray) -> dict[str, float]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Baseline Model (PyTorch nn.Module contract)
-# ---------------------------------------------------------------------------
-
-
 class MotionFlowInterpolator(nn.Module):
-    """Production-grade baseline interpolator.
-
-    Implements the standard forward signature expected of all Antara interpolator models:
-        forward(x0: Tensor, x2: Tensor, time_step: float) -> Tensor
-    where x0, x2 are normalized (B, 1, H, W) tensors in [0, 1].
-    """
+    """Baseline interpolator: `forward(x0, x2, time_step)` on normalized (B, 1, H, W) tensors."""
 
     def __init__(self) -> None:
         super().__init__()
 
     def forward(self, x0: torch.Tensor, x2: torch.Tensor, time_step: float = 0.5) -> torch.Tensor:
-        """Interpolate batch of normalized frames."""
-        # Process each batch item
         batch_size, _channels, h, w = x0.shape
         out = torch.empty_like(x0)
 
@@ -217,11 +182,6 @@ class MotionFlowInterpolator(nn.Module):
         return out
 
 
-# ---------------------------------------------------------------------------
-# High-Level Inference Engine (Handles model loading & lifecycle)
-# ---------------------------------------------------------------------------
-
-
 class AntaraInferencePipeline:
     """Manages model loading, automatic checkpoint discovery, warmup, and inference."""
 
@@ -241,11 +201,7 @@ class AntaraInferencePipeline:
         self._warmup()
 
     def _fetch_registry_checkpoint(self) -> Path | None:
-        """Download the aliased registry version's TorchScript checkpoint.
-
-        Opt-in with ANTARA_MODEL_SOURCE=registry. Any failure falls back to local discovery, so
-        an unreachable tracking server delays nothing but the model update.
-        """
+        """Opt-in (ANTARA_MODEL_SOURCE=registry); any failure falls back to local discovery."""
         if os.getenv("ANTARA_MODEL_SOURCE", "local") != "registry":
             return None
         from antara.config import get_settings
@@ -279,7 +235,6 @@ class AntaraInferencePipeline:
             p = Path(explicit_path)
             if p.is_file():
                 return p
-        # Check environment and standard locations
         env_path = os.getenv("ANTARA_MODEL_CHECKPOINT")
         if env_path and Path(env_path).is_file():
             return Path(env_path)
@@ -316,7 +271,6 @@ class AntaraInferencePipeline:
                 except Exception as exc:
                     log.error("Failed to load checkpoint %s: %s", self.checkpoint_path, exc)
 
-        # Fallback: Production-grade baseline (zero changes needed downstream)
         log.info("No neural checkpoint found. Initializing MotionFlowInterpolator baseline.")
         self.model = MotionFlowInterpolator().to(self.device)
         self.model.eval()
@@ -346,15 +300,7 @@ class AntaraInferencePipeline:
         time_step: float = 0.5,
         target: np.ndarray | None = None,
     ) -> dict[str, Any]:
-        """Execute full end-to-end synthesis pipeline.
-
-        1. Clean and validate inputs against physical envelopes.
-        2. Preserve NaN off-disk space masks.
-        3. Normalize Kelvin to [0, 1] tensor.
-        4. Forward through model (neural or baseline).
-        5. Denormalize back to Kelvin, clamp, and restore off-disk mask.
-        6. Compute validation metrics if ground truth is supplied.
-        """
+        """Validate, normalize, run the model, denormalize, and score against truth if given."""
         start = time.perf_counter()
 
         if t0.shape != t2.shape:
@@ -373,12 +319,10 @@ class AntaraInferencePipeline:
         t0_filled = np.where(np.isfinite(t0_clean), t0_clean, mean_val)
         t2_filled = np.where(np.isfinite(t2_clean), t2_clean, mean_val)
 
-        # Normalize to [0, 1]
         span = float(DEFAULT_NORM_MAX_K - DEFAULT_NORM_MIN_K)
         t0_norm = np.clip((t0_filled - DEFAULT_NORM_MIN_K) / span, 0.0, 1.0)
         t2_norm = np.clip((t2_filled - DEFAULT_NORM_MIN_K) / span, 0.0, 1.0)
 
-        # Tensor conversion: (1, 1, H, W)
         x0 = (
             torch.from_numpy(t0_norm).unsqueeze(0).unsqueeze(0).to(self.device, dtype=torch.float32)
         )
@@ -386,18 +330,15 @@ class AntaraInferencePipeline:
             torch.from_numpy(t2_norm).unsqueeze(0).unsqueeze(0).to(self.device, dtype=torch.float32)
         )
 
-        # Model execution (neural or baseline)
         pred_tensor = self.model(x0, x2, time_step=time_step)
         pred_norm = pred_tensor.squeeze().cpu().numpy()
 
-        # Denormalize to Kelvin and clamp
         pred = pred_norm * span + DEFAULT_NORM_MIN_K
         pred = np.clip(pred, BT_PHYSICAL_MIN_K, BT_PHYSICAL_MAX_K)
         pred[~valid_mask] = np.nan
 
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
-        # Recorded here so every endpoint that runs the model reports it, labelled by the
-        # version actually served; a promotion then shows as a new series in Grafana.
+        # Labelled by the served version, so a promotion shows as a new series in Grafana.
         INFERENCE_LATENCY.labels(model_version=self.model_version or self.backend).observe(
             latency_ms / 1000
         )
@@ -427,5 +368,4 @@ class AntaraInferencePipeline:
         }
 
 
-# Global singleton pipeline instance
 pipeline = AntaraInferencePipeline()

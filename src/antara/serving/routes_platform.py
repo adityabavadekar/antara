@@ -1,8 +1,4 @@
-"""Platform endpoints: public links, a Prometheus-backed health summary, and MLflow activity.
-
-All fail soft: an unset or unreachable Prometheus or MLflow gives `available: false` and a
-reason, never made-up numbers.
-"""
+"""Public links, Prometheus health and MLflow activity; all fail soft with `available: false`."""
 
 from __future__ import annotations
 

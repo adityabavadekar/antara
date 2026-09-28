@@ -1,8 +1,4 @@
-"""Cached frames, chronological triplet splits, and the crops the model trains and evaluates on.
-
-Frames are calibrated once into float16 `.npy` files and read memory-mapped, so a training
-step costs a page-cache read rather than an HDF5 decode.
-"""
+"""Frame cache, chronological triplet splits, and training/eval crops."""
 
 from __future__ import annotations
 
@@ -72,11 +68,7 @@ def _convert(
 def build_frame_cache(
     cfg: TrainConfig, input_root: Path, pool: dict[str, int] | None = None, workers: int = 4
 ) -> Path:
-    """Calibrate every frame once into `cfg.cache_dir/<sensor>/<timestamp>.npy` and a manifest.
-
-    Existing `.npy` files are reused, so an interrupted build resumes. A corrupt granule is
-    logged and skipped rather than ending the build. Returns the manifest path.
-    """
+    """Calibrate frames into `cfg.cache_dir/<sensor>/*.npy` and a manifest; resumes, skips corrupt."""
     pool = DEFAULT_POOL if pool is None else pool
     jobs: list[tuple[str, str, str]] = []
     for sensor in cfg.sensors:
@@ -90,8 +82,7 @@ def build_frame_cache(
 
     convert = partial(_convert, cfg=cfg, input_root=input_root, pool=pool)
     if workers > 1:
-        # forkserver, not fork: torch has started threads, and forking those can deadlock.
-        # Windows has neither, only spawn.
+        # forkserver, not fork (torch threads can deadlock a fork); Windows only has spawn.
         method = "forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn"
         with mp.get_context(method).Pool(workers) as p:
             results = list(p.imap_unordered(convert, jobs, chunksize=2))
@@ -117,11 +108,7 @@ def build_frame_cache(
 
 
 class FrameCache:
-    """Cached frames by sensor and timestamp, opened memory-mapped on every read.
-
-    No open memmaps are held: ~1000 of them exhausted the 1024 open-file limit on Kaggle and
-    broke CUDA init, and the page cache makes re-opening cheap.
-    """
+    """Opened per read: holding memmaps exhausted Kaggle's 1024 open-file limit and broke CUDA."""
 
     def __init__(self, cache_dir: Path) -> None:
         self.cache_dir = cache_dir
@@ -139,11 +126,7 @@ class FrameCache:
 
 
 class TripletIndex:
-    """Triplets per (sensor, gap), split chronologically per sensor.
-
-    A triplet belongs to a split only when all three frames lie inside its window, so no
-    evaluation target is ever a frame the model trained on.
-    """
+    """Triplets per (sensor, gap), in a split only when all three frames lie inside its window."""
 
     def __init__(self, cache: FrameCache, cfg: TrainConfig) -> None:
         self.splits: dict[str, dict[Key, list[datetime]]] = {s: {} for s in SPLITS}
@@ -214,10 +197,7 @@ def sample_crop(
     rng: np.random.Generator,
     cfg: TrainConfig,
 ) -> np.ndarray | None:
-    """A normalized float32 `[3, S, S]` crop (T0, T1, T2), or None if no clean one was found.
-
-    Positions stay within the central 12-88% of the disk, where limb distortion is mild.
-    """
+    """Normalized `[3, S, S]` crop (T0, T1, T2) in the central 12-88% of the disk, or None."""
     size = cfg.crop_size
     d = timedelta(minutes=gap / 2)
     frames = [cache.frame(sensor, t0 + k * d) for k in range(3)]
@@ -244,10 +224,7 @@ def sample_crop(
 
 
 class TrainCropDataset(IterableDataset):
-    """Endless `(crop [3, S, S], gap)` samples from the train split of the trained sensors.
-
-    Seeded by (run seed, epoch, worker), so epochs differ and workers never repeat each other.
-    """
+    """Endless `(crop, gap)` train samples, seeded by (seed, epoch, worker) so none repeat."""
 
     def __init__(
         self, cache: FrameCache, index: TripletIndex, cfg: TrainConfig, epoch_seed: int
@@ -301,10 +278,7 @@ def fixed_eval_set(
     per_key: int,
     seed: int,
 ) -> dict[Key, torch.Tensor]:
-    """Identical crops on every call, so epochs and runs are scored on the same pixels.
-
-    The rng is re-seeded per key so adding a sensor or gap does not move another key's crops.
-    """
+    """Identical crops on every call; rng re-seeded per key so keys never move each other."""
     out: dict[Key, torch.Tensor] = {}
     for key, trips in index.splits[split].items():
         if not trips:

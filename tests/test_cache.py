@@ -1,5 +1,3 @@
-"""Response cache (Redis, fail-soft), HTTP validators, and the decoded-frame disk cache."""
-
 from __future__ import annotations
 
 import os
@@ -42,9 +40,6 @@ def client(data_root: Path) -> TestClient:  # noqa: F811
     app = FastAPI()
     app.include_router(corpus_router)
     return TestClient(app)
-
-
-# --------------------------------------------------------------------------- fail-soft
 
 
 def test_noop_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,9 +89,6 @@ def test_redis_errors_drop_to_noop() -> None:
         assert _count("t_err", "error") == before + 2
     finally:
         cache.reset()
-
-
-# --------------------------------------------------------------------------- hit / miss
 
 
 def test_hit_miss_roundtrip_and_size_cap(fake_redis: fakeredis.FakeRedis) -> None:
@@ -192,9 +184,6 @@ def test_mlflow_results_survive_a_restart_via_redis(
     assert len(fake_redis.keys("antara:v1:mlflow:*")) == 1  # the failure was not stored
 
 
-# --------------------------------------------------------------------------- HTTP validators
-
-
 def test_etag_and_304(client: TestClient) -> None:
     r = client.get("/v1/corpus/coverage")
     assert r.status_code == 200
@@ -244,9 +233,6 @@ def test_exports_served_from_cache(client: TestClient, fake_redis: fakeredis.Fak
     assert x.content == y.content and "etag" not in y.headers  # POST: no validators
 
 
-# --------------------------------------------------------------------------- frame disk cache
-
-
 def test_frame_disk_cache_writes_once_then_memmaps(
     data_root: Path,  # noqa: F811
 ) -> None:
@@ -254,13 +240,13 @@ def test_frame_disk_cache_writes_once_then_memmaps(
     a = corpus.load_pixels("insat3ds", frame.path)
     files = list((corpus.disk_cache_root() / "insat3ds").glob("*.npy"))
     assert len(files) == 1 and files[0].name.startswith(frame.path.stem + ".")
-    assert isinstance(a, np.memmap) and a.dtype == np.float16
+    assert isinstance(a, np.memmap) == corpus.USES_MMAP and a.dtype == np.float16
     assert not a.flags.writeable
     written = files[0].stat().st_mtime_ns
 
     corpus.clear_caches()  # a restart: memory LRU gone, disk cache stays
     b = corpus.load_pixels("insat3ds", frame.path)
-    assert isinstance(b, np.memmap)
+    assert isinstance(b, np.memmap) == corpus.USES_MMAP
     assert [p.stat().st_mtime_ns >= written for p in files] == [True]
     assert len(list((corpus.disk_cache_root() / "insat3ds").glob("*.npy"))) == 1
 

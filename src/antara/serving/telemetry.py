@@ -1,7 +1,4 @@
-"""Recent served predictions per sensor, the live side of drift monitoring.
-
-In memory and bounded: it answers "what has the model been seeing lately", not an audit log.
-"""
+"""Recent served predictions per sensor, in memory and bounded; not an audit log."""
 
 from __future__ import annotations
 

@@ -24,8 +24,9 @@ import {
   type Progress,
   type UploadRequest,
 } from "@/lib/api-workspace";
-import { fmtInt, fmtNum, fmtTime, sensorLabel } from "@/lib/format";
-import type { SensorOption } from "@/lib/sensors";
+import { useConfig, useSensorLabel } from "@/components/config-provider";
+import { defaultSensor } from "@/lib/config";
+import { fmtInt, fmtNum, fmtTime } from "@/lib/format";
 import { MetricsTable } from "@/features/inference/components/metrics-table";
 import { ProgressLine } from "@/features/inference/components/progress-line";
 import { RecentSessions } from "@/features/inference/components/recent-sessions";
@@ -35,7 +36,6 @@ import { addSession, type Session } from "@/features/inference/lib/sessions";
 import { intParam, oneOf } from "@/features/inference/lib/params";
 import { useUrlState } from "@/features/inference/lib/url-state";
 
-const SIZES = [256, 384, 512] as const;
 const CMAPS = COLORMAPS.map((c) => c.value);
 
 type Source = "corpus" | "upload";
@@ -54,20 +54,11 @@ type ExportState =
 
 const pairKey = (p: { t0: string; gap_min: number }) => `${p.t0}|${p.gap_min}`;
 
-export function InferenceWorkbench({
-  sensors,
-  sensorNote,
-  params,
-}: {
-  sensors: SensorOption[];
-  sensorNote: string | null;
-  params: Record<string, string>;
-}) {
-  const fallbackSensor =
-    sensors.find((s) => s.id === "insat3ds" && (s.frames_local ?? 1) > 0)?.id ??
-    sensors.find((s) => (s.frames_local ?? 1) > 0)?.id ??
-    sensors[0]?.id ??
-    "insat3ds";
+export function InferenceWorkbench({ params }: { params: Record<string, string> }) {
+  const sensorLabel = useSensorLabel();
+  const cfg = useConfig();
+  const { sensors, crop } = cfg;
+  const fallbackSensor = defaultSensor(cfg);
   const urlCenter = params.center?.split(",") ?? [];
 
   const [source, setSource] = useState<Source>(oneOf(params.src, ["corpus", "upload"] as const) ?? "corpus");
@@ -75,7 +66,7 @@ export function InferenceWorkbench({
   const [selected, setSelected] = useState<string | null>(
     params.t0 && intParam(params.gap) ? `${params.t0}|${intParam(params.gap)}` : null,
   );
-  const [size, setSize] = useState<number>(intParam(params.size, SIZES) ?? 512);
+  const [size, setSize] = useState<number>(intParam(params.size, crop.sizes) ?? crop.default);
   const [row, setRow] = useState(urlCenter.length === 2 ? urlCenter[0] : "");
   const [col, setCol] = useState(urlCenter.length === 2 ? urlCenter[1] : "");
   const [mode, setMode] = useState<ViewMode>(oneOf(params.mode, VIEW_MODES) ?? "side");
@@ -133,7 +124,6 @@ export function InferenceWorkbench({
   const pairs = useMemo(() => [...(data?.pairs ?? [])].reverse(), [data]); // newest first
   const chosen = pairs.find((p) => pairKey(p) === selected) ?? null;
   const pair: FramePair | null = chosen ?? pairs[0] ?? null;
-  const linkedMissing = !framesLoading && selected !== null && data && !chosen;
 
   const center = parseCenter(row, col);
   const centerInvalid = (row !== "" || col !== "") && center === null;
@@ -211,7 +201,7 @@ export function InferenceWorkbench({
       if (seq !== runSeq.current) return;
       setFailure({
         message: errorMessage(e),
-        needsApi: isMissingEndpoint(e) ? "POST /v1/interpolate/upload is not on this API" : null,
+        needsApi: isMissingEndpoint(e) ? "POST /v1/interpolate/upload" : null,
       });
     } finally {
       if (seq === runSeq.current) setPhase({ kind: "idle" });
@@ -233,8 +223,7 @@ export function InferenceWorkbench({
     runCorpusRef.current = runCorpus;
   });
 
-  /** Clicking a frame (or Enter on a probed pixel) re-centres the crop there. `crop.row/col`
-   *  is the window's top-left corner in full-frame pixels; fx/fy are fractions of the crop. */
+  /** `crop.row/col` is the window's top-left in full-frame pixels; fx/fy are crop fractions. */
   function recenter(fx: number, fy: number) {
     if (!run || running) return;
     const { row: r0, col: c0, size: s } = run.result.crop;
@@ -266,12 +255,12 @@ export function InferenceWorkbench({
         fraction={phase.progress?.total ? phase.progress.loaded / phase.progress.total : null}
       />
     ) : phase.kind === "server" ? (
-      <ProgressLine label={`Interpolating on the server, ${elapsed} s elapsed`} fraction={null} />
+      <ProgressLine label={`Interpolating, ${elapsed} s`} fraction={null} />
     ) : null;
 
   const sensorOptions = sensors.map((s) => ({
     value: s.id,
-    label: s.frames_local === null ? sensorLabel(s.id) : `${sensorLabel(s.id)} · ${fmtInt(s.frames_local)} local`,
+    label: `${sensorLabel(s.id)} · ${fmtInt(s.local_frames)} local`,
   }));
   const pairOptions = pairs.map((p) => ({
     value: pairKey(p),
@@ -280,21 +269,21 @@ export function InferenceWorkbench({
 
   const corpusBlocker = !pair
     ? framesLoading
-      ? "Loading the frame list"
-      : "No local pair for this sensor"
+      ? "Loading frames"
+      : "No local pair"
     : centerInvalid
-      ? "Crop centre needs both row and column as whole numbers"
+      ? "Invalid crop centre"
       : running
-        ? "A run is in progress"
+        ? "Run in progress"
         : null;
 
   const controls = (
     <Tabs value={source} onValueChange={(v) => setSource(v as Source)} className="gap-0">
-      <TabsList aria-label="Frame source" className="m-3 mb-0 grid h-auto w-auto grid-cols-2 rounded-none">
-        <TabsTrigger value="corpus" className="rounded-none">
+      <TabsList aria-label="Frame source" className="m-3 mb-0 grid w-auto grid-cols-2">
+        <TabsTrigger value="corpus">
           <Database aria-hidden /> From corpus
         </TabsTrigger>
-        <TabsTrigger value="upload" className="rounded-none">
+        <TabsTrigger value="upload">
           <Upload aria-hidden /> Upload
         </TabsTrigger>
       </TabsList>
@@ -331,7 +320,7 @@ export function InferenceWorkbench({
             label="Crop size"
             value={String(size)}
             onValueChange={(v) => setSize(Number(v))}
-            options={SIZES.map((s) => ({ value: String(s), label: `${s} px` }))}
+            options={crop.sizes.map((s) => ({ value: String(s), label: `${s} px` }))}
           />
           <fieldset className="flex min-w-0 flex-col gap-1">
             <legend className="mb-1 text-xs text-ink-muted">Crop centre (blank = frame centre)</legend>
@@ -360,33 +349,22 @@ export function InferenceWorkbench({
             <Play aria-hidden /> Interpolate
           </Button>
           <div id="inf-blocker" aria-live="polite" className="space-y-2 text-xs text-ink-muted">
-            {corpusBlocker ? <p>Disabled: {corpusBlocker}.</p> : null}
-            {linkedMissing ? (
-              <Status tone="bad" className="whitespace-normal">
-                The linked pair is not in the local frame list; the newest pair is selected instead.
-              </Status>
-            ) : null}
-            {sensorNote ? <p>Sensor list from params.yaml; the corpus index could not be read ({sensorNote}).</p> : null}
+            {corpusBlocker && !(corpusBlocker === "No local pair" && data && data.available !== false) ? <p>{corpusBlocker}</p> : null}
             {!framesLoading && frames?.error ? (
               <Status tone="bad" className="whitespace-normal">
                 Frame list unavailable: {frames.error}
               </Status>
             ) : null}
             {!framesLoading && data && data.available === false ? (
-              <Status tone="bad" className="whitespace-normal">{data.reason ?? "No frame index for this sensor."}</Status>
+              <Status tone="bad" className="whitespace-normal">{data.reason ?? "No frame index"}</Status>
             ) : null}
-            {!framesLoading && data && data.available !== false && !pairs.length ? (
-              <p>
-                No local triplet candidates for {sensorLabel(sensor)}: T0 and T2 must both be on disk. Pick another
-                sensor, run the ingest DAG, or use Upload.
-              </p>
-            ) : null}
+            {!framesLoading && data && data.available !== false && !pairs.length ? <p>No local pair for {sensorLabel(sensor)}</p> : null}
           </div>
         </form>
       </TabsContent>
 
       <TabsContent value="upload" forceMount className="data-[state=inactive]:hidden">
-        <UploadSource sensors={sensors} running={running} initialSize={size} onRun={(r) => void runUpload(r)} />
+        <UploadSource running={running} initialSize={size} onRun={(r) => void runUpload(r)} />
       </TabsContent>
 
       <RecentSessions onReload={reload} disabled={running} />
@@ -404,30 +382,27 @@ export function InferenceWorkbench({
         content: result ? (
           <Measurements key={run!.id} run={run!} />
         ) : (
-          <p className="px-3 py-3 text-sm text-ink-muted">
-            No measurements yet. Run an interpolation from the controls; scores against the observed midpoint,
-            latency and the served model version appear here.
-          </p>
+          <p className="px-3 py-3 text-sm text-ink-muted">No run yet</p>
         ),
       }}
     >
-      <div aria-live="polite" aria-busy={running} className="space-y-4">
+      <div aria-live="polite" aria-busy={running} className="space-y-4 empty:hidden">
         {running ? <p className="sr-only">Interpolating, please wait.</p> : null}
         {failure ? (
           <Panel title="Interpolation failed" id="inf-error">
             {failure.needsApi ? (
-              <Unavailable>Needs API update: {failure.needsApi}. Upload works once the backend serves API v2.</Unavailable>
+              <Unavailable>Needs API v2: {failure.needsApi}</Unavailable>
             ) : (
               <Unavailable>{failure.message}</Unavailable>
             )}
           </Panel>
         ) : null}
         {running && !result ? (
-          <div className="space-y-3 border border-rule bg-surface p-4">
+          <div className="space-y-3 rounded-xl border bg-card p-4 shadow-sm">
             {progress}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {Array.from({ length: 6 }, (_, i) => (
-                <Skeleton key={i} className="aspect-square w-full rounded-none" />
+                <Skeleton key={i} className="aspect-square w-full" />
               ))}
             </div>
           </div>
@@ -464,14 +439,8 @@ export function InferenceWorkbench({
 
       {!result && !running && !failure ? (
         <Panel title="Viewer" id="inf-empty">
-          <p className="px-4 py-6 text-sm text-ink-muted">
-            Nothing to show yet. {source === "corpus"
-              ? framesLoading
-                ? "Loading this sensor's local frames..."
-                : pair
-                  ? "Choose a pair on the left and press Interpolate; the newest pair is selected."
-                  : "This sensor has no local pair; choose another sensor or switch to Upload."
-              : "Add T0 and T2 on the left; once both pass inspection, press Interpolate upload."}
+          <p className="px-4 pb-6 text-sm text-ink-muted">
+            {source === "corpus" ? (framesLoading ? "Loading frames" : pair ? "No result" : "No local pair") : "No result"}
           </p>
         </Panel>
       ) : null}
@@ -497,9 +466,9 @@ function Measurements({ run }: { run: Run }) {
   }
 
   const exportBlocker = !request
-    ? "Export covers corpus runs; uploaded frames are not kept on the server"
+    ? "Corpus runs only"
     : exp.kind === "error" && exp.needsApi
-      ? "Needs API update: POST /v1/interpolate/export is not on this API"
+      ? "Needs API v2"
       : exp.kind === "busy"
         ? "Export in progress"
         : null;
@@ -507,14 +476,14 @@ function Measurements({ run }: { run: Run }) {
   return (
     <div className="divide-y divide-rule">
       <section aria-labelledby="inf-m-metrics">
-        <h3 id="inf-m-metrics" className="px-3 pt-3 pb-1 text-xs font-semibold text-ink uppercase">
+        <h3 id="inf-m-metrics" className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">
           Against the observed midpoint
         </h3>
         <MetricsTable model={result.metrics.model} blend={result.metrics.blend} />
       </section>
 
       <section aria-labelledby="inf-m-run">
-        <h3 id="inf-m-run" className="px-3 pt-3 pb-1 text-xs font-semibold text-ink uppercase">
+        <h3 id="inf-m-run" className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">
           Run
         </h3>
         <dl className="divide-y divide-rule text-sm">
@@ -539,7 +508,7 @@ function Measurements({ run }: { run: Run }) {
       </section>
 
       <section aria-labelledby="inf-m-export" className="space-y-2 p-3">
-        <h3 id="inf-m-export" className="text-xs font-semibold text-ink uppercase">
+        <h3 id="inf-m-export" className="text-xs font-medium text-muted-foreground">
           Export
         </h3>
         <Button
@@ -555,18 +524,16 @@ function Measurements({ run }: { run: Run }) {
         <div id="inf-export-status" aria-live="polite" className="text-xs text-ink-muted">
           {exp.kind === "busy" ? (
             <ProgressLine
-              label={exp.progress ? progressText(exp.progress, "Downloading") : "Server is writing the NetCDF file"}
+              label={exp.progress ? progressText(exp.progress, "Downloading") : "Writing NetCDF"}
               fraction={exp.progress?.total ? exp.progress.loaded / exp.progress.total : null}
             />
           ) : exportBlocker ? (
-            <p>Disabled: {exportBlocker}.</p>
+            <p>{exportBlocker}</p>
           ) : exp.kind === "done" ? (
             <Status tone="good">Saved {exp.name}</Status>
           ) : exp.kind === "error" ? (
             <Status tone="bad" className="whitespace-normal">{exp.message}</Status>
-          ) : (
-            <p>T0, T̂1, T1 (when observed) and T2 on the crop grid, with CF attributes and the model version.</p>
-          )}
+          ) : null}
         </div>
       </section>
     </div>

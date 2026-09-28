@@ -1,9 +1,4 @@
-"""User-supplied frames: inspect one file, or interpolate between two uploaded frames.
-
-Uploads are copied to a temp file under a 64 MB cap, parsed (`antara.serving.uploads`), cropped
-straight away and the full frame dropped, so at most one full-disk field is alive per request.
-Full-disk decodes share the corpus lock, so an upload never decodes alongside a corpus frame.
-"""
+"""Upload routes; at most one full-disk field per request, decoded under the corpus lock."""
 
 from __future__ import annotations
 
@@ -24,6 +19,8 @@ from antara.serving.routes_corpus import (
 from antara.serving.uploads import ParsedFrame, UploadError, UploadTooLargeError
 
 router = APIRouter(tags=["uploads"])
+
+DEFAULT_UPLOAD_GAP_MIN = 60
 
 
 def _parse_upload(upload: UploadFile, sensor: str | None) -> ParsedFrame:
@@ -52,11 +49,7 @@ def _cropped(
     crop: dict[str, Any] | None,
     role: str,
 ) -> tuple[np.ndarray, dict[str, Any], ParsedFrame, dict[str, Any]]:
-    """Parse one upload and cut the shared crop; the first frame fixes the window.
-
-    Returns the crop, the window, the parsed frame (its full field already dropped) and the
-    full-frame summary taken before that.
-    """
+    """Parse one upload and cut the shared crop; the first frame fixes the window."""
     parsed = _parse_upload(upload, sensor)
     summary = parsed.summary()
     shape = (int(parsed.bt.shape[0]), int(parsed.bt.shape[1]))
@@ -86,7 +79,7 @@ def interpolate_upload(
     t0: Annotated[UploadFile, File()],
     t2: Annotated[UploadFile, File()],
     t1: Annotated[UploadFile | None, File()] = None,
-    gap_min: Annotated[int, Form()] = 60,
+    gap_min: Annotated[int, Form()] = DEFAULT_UPLOAD_GAP_MIN,
     sensor: Annotated[str | None, Form()] = None,
     size: Annotated[int, Form()] = DEFAULT_CROP,
     center: Annotated[str | None, Form()] = None,

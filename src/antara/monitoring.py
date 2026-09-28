@@ -98,11 +98,7 @@ def psi_drift(
     vmin: float = 180.0,
     vmax: float = 330.0,
 ) -> DriftResult:
-    """Population Stability Index. Bounded and sample-size independent, unlike KS.
-
-    `reference` and `current` are raw BT samples (NaN ignored), binned on fixed edges over
-    `vmin..vmax` so the index means the same thing for any two windows.
-    """
+    """Population Stability Index on fixed `vmin..vmax` bins; bounded and sample-size independent."""
     ref_hist = bt_histogram(reference, bins, vmin, vmax)
     cur_hist = bt_histogram(current, bins, vmin, vmax)
     return psi_from_histograms(
@@ -146,12 +142,7 @@ def psi_from_histograms(
 def prediction_drift(
     stats: dict[str, float], reference: dict[str, tuple[float, float]]
 ) -> list[DriftResult]:
-    """Prediction statistics against expected ranges: the only signal without ground truth.
-
-    `reference` maps a statistic to its (mean, std) over reference frames; each statistic present
-    in both yields a `{name}_z` test, |x - mean| / max(std, floor) against `Z_THRESHOLD`.
-    Non-finite statistics are skipped rather than reported as drift.
-    """
+    """`{name}_z` tests of prediction stats against reference (mean, std); needs no ground truth."""
     out = []
     for name, (mean, std) in reference.items():
         value = stats.get(name)
@@ -181,10 +172,7 @@ def retrain_decision(
     min_new_frames: int,
     new_frames: int,
 ) -> tuple[bool, str]:
-    """Whether to retrain, and the reason logged as an MLflow tag.
-
-    Needs a trigger *and* new data: retraining an unchanged corpus reproduces the model.
-    """
+    """Needs a trigger *and* new data: retraining an unchanged corpus reproduces the model."""
     triggers = []
     drifted = [d.name for d in drift if d.drifted]
     if drifted:

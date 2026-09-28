@@ -8,8 +8,6 @@ import { Status } from "@/components/layout/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
-  MAX_UPLOAD_BYTES,
-  UPLOAD_EXTENSIONS,
   fmtBytes,
   inspectFrame,
   isMissingEndpoint,
@@ -18,9 +16,9 @@ import {
   type Progress,
   type UploadRequest,
 } from "@/lib/api-workspace";
-import { errorMessage } from "@/lib/api";
-import { fmtNum, fmtPct, fmtTime, sensorLabel } from "@/lib/format";
-import type { SensorOption } from "@/lib/sensors";
+import { errorMessage, type AppConfig } from "@/lib/api";
+import { useConfig, useSensorLabel } from "@/components/config-provider";
+import { fmtNum, fmtPct, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ProgressLine } from "@/features/inference/components/progress-line";
 
@@ -39,34 +37,33 @@ const SLOTS: { key: SlotKey; label: string; hint: string; required: boolean }[] 
   { key: "t1", label: "T1, true midpoint", hint: "Optional: enables metrics, swipe and error map", required: false },
 ];
 
-const SIZES = [256, 384, 512] as const;
 const NO_SENSOR = "__none__";
 
-function validate(file: File): string | null {
+function validate(file: File, { formats, max_bytes }: AppConfig["upload"]): string | null {
   const name = file.name.toLowerCase();
-  if (!UPLOAD_EXTENSIONS.some((ext) => name.endsWith(ext))) {
-    return `${file.name} is not a supported format. Use ${UPLOAD_EXTENSIONS.join(", ")}.`;
+  if (!formats.some((ext) => name.endsWith(ext))) {
+    return `${file.name} is not a supported format. Use ${formats.join(", ")}.`;
   }
   if (file.size === 0) return `${file.name} is empty.`;
-  if (file.size > MAX_UPLOAD_BYTES) {
-    return `${file.name} is ${fmtBytes(file.size)}; the limit is ${fmtBytes(MAX_UPLOAD_BYTES)}. Crop or subsample it before uploading.`;
+  if (file.size > max_bytes) {
+    return `${file.name} is ${fmtBytes(file.size)}; the limit is ${fmtBytes(max_bytes)}. Crop or subsample it before uploading.`;
   }
   return null;
 }
 
-/** Upload a frame pair: each file is inspected on the server first and shown as a metadata
- *  card, and nothing runs until T0 and T2 have passed inspection and agree in shape. */
+/** Nothing runs until T0 and T2 pass server inspection and agree in shape. */
 export function UploadSource({
-  sensors,
   running,
   initialSize,
   onRun,
 }: {
-  sensors: SensorOption[];
   running: boolean;
   initialSize: number;
   onRun: (req: UploadRequest) => void;
 }) {
+  const sensorLabel = useSensorLabel();
+  const cfg = useConfig();
+  const { sensors, upload } = cfg;
   const [slots, setSlots] = useState<Partial<Record<SlotKey, SlotState>>>({});
   const [gap, setGap] = useState<string>("");
   const [sensor, setSensor] = useState<string>(NO_SENSOR);
@@ -86,7 +83,7 @@ export function UploadSource({
       setSlots((s) => ({ ...s, [key]: undefined }));
       return;
     }
-    const bad = validate(file);
+    const bad = validate(file, upload);
     if (bad) {
       setSlots((s) => ({ ...s, [key]: { status: "invalid", file: null, error: bad } }));
       return;
@@ -121,12 +118,12 @@ export function UploadSource({
   const i2 = ok("t2");
   const i1 = ok("t1");
 
-  // Gap from timestamp guesses when both exist, else the operator's value, else 60 min.
+  // Gap from timestamp guesses when both exist, else the operator's value, else the API default.
   const guessedGap =
     i0?.timestamp_guess && i2?.timestamp_guess
       ? Math.round((Date.parse(i2.timestamp_guess) - Date.parse(i0.timestamp_guess)) / 60000)
       : null;
-  const gapValue = gap !== "" ? Number(gap) : (guessedGap && guessedGap > 0 ? guessedGap : 60);
+  const gapValue = gap !== "" ? Number(gap) : (guessedGap && guessedGap > 0 ? guessedGap : upload.default_gap_min);
   const gapInvalid = !Number.isInteger(gapValue) || gapValue <= 0;
 
   const sameShape = (a: FrameInspect | null, b: FrameInspect | null) =>
@@ -137,15 +134,14 @@ export function UploadSource({
   const centerInvalid = (row !== "" || col !== "") && center === null;
 
   const blockers: string[] = [];
-  if (!i0) blockers.push("T0 needs a file that passed inspection");
-  if (!i2) blockers.push("T2 needs a file that passed inspection");
-  if (slots.t1 && slots.t1.status !== "ok") blockers.push("T1 is attached but has not passed inspection; remove it or fix it");
-  if (Object.values(slots).some((s) => s?.status === "needs-api"))
-    blockers.push("Needs API update: this API has no POST /v1/frames/inspect, so uploads are off");
-  if (shapeMismatch) blockers.push("Frames must share one shape");
-  if (gapInvalid) blockers.push("Gap must be a positive whole number of minutes");
-  if (centerInvalid) blockers.push("Crop centre needs both row and column as whole numbers");
-  if (running) blockers.push("A run is in progress");
+  if (!i0) blockers.push("T0 required");
+  if (!i2) blockers.push("T2 required");
+  if (slots.t1 && slots.t1.status !== "ok") blockers.push("T1 not valid");
+  if (Object.values(slots).some((s) => s?.status === "needs-api")) blockers.push("Needs API v2");
+  if (shapeMismatch) blockers.push("Shapes differ");
+  if (gapInvalid) blockers.push("Invalid gap");
+  if (centerInvalid) blockers.push("Invalid crop centre");
+  if (running) blockers.push("Run in progress");
 
   return (
     <form
@@ -165,8 +161,7 @@ export function UploadSource({
       }}
     >
       <p className="text-xs text-ink-muted">
-        {UPLOAD_EXTENSIONS.join(", ")} up to {fmtBytes(MAX_UPLOAD_BYTES)} each. Each file is read on the server
-        and previewed here before anything runs.
+        {upload.formats.join(", ")}, max {fmtBytes(upload.max_bytes)} each
       </p>
       {SLOTS.map((slot) => (
         <DropSlot key={slot.key} slot={slot} state={slots[slot.key]} onFile={(f) => pick(slot.key, f)} />
@@ -188,14 +183,14 @@ export function UploadSource({
             id="up-gap"
             inputMode="numeric"
             value={gap}
-            placeholder={String(guessedGap && guessedGap > 0 ? guessedGap : 60)}
+            placeholder={String(guessedGap && guessedGap > 0 ? guessedGap : upload.default_gap_min)}
             onChange={(e) => setGap(e.target.value)}
             aria-invalid={gapInvalid || undefined}
             aria-describedby="up-gap-hint"
             className="bg-surface tabular"
           />
           <span id="up-gap-hint" className="text-xs text-ink-muted">
-            {gap === "" ? (guessedGap && guessedGap > 0 ? "From file timestamps" : "Default 60") : "Set by you"}
+            {gap === "" ? (guessedGap && guessedGap > 0 ? "From file timestamps" : `Default ${upload.default_gap_min}`) : "Set by you"}
           </span>
         </div>
         <LabeledSelect
@@ -203,7 +198,7 @@ export function UploadSource({
           label="Crop size"
           value={String(size)}
           onValueChange={(v) => setSize(Number(v))}
-          options={SIZES.map((s) => ({ value: String(s), label: `${s} px` }))}
+          options={cfg.crop.sizes.map((s) => ({ value: String(s), label: `${s} px` }))}
         />
       </div>
       <LabeledSelect
@@ -232,7 +227,7 @@ export function UploadSource({
       {blockers.length ? (
         <ul id="up-blockers" aria-live="polite" className="space-y-1 text-xs text-ink-muted">
           {blockers.map((b) => (
-            <li key={b}>Disabled: {b}.</li>
+            <li key={b}>{b}</li>
           ))}
         </ul>
       ) : null}
@@ -249,6 +244,7 @@ function DropSlot({
   state: SlotState | undefined;
   onFile: (f: File | null) => void;
 }) {
+  const { formats } = useConfig().upload;
   const [over, setOver] = useState(false);
   const inputId = `up-file-${slot.key}`;
   const inputRef = useRef<HTMLInputElement>(null);
@@ -268,7 +264,7 @@ function DropSlot({
         if (f) onFile(f);
       }}
       className={cn(
-        "border border-dashed border-rule bg-page p-2.5",
+        "rounded-lg border border-dashed border-rule bg-page p-2.5",
         over && "border-solid border-primary bg-accent",
         state?.status === "invalid" || state?.status === "error" ? "border-error" : null,
       )}
@@ -282,7 +278,7 @@ function DropSlot({
           ref={inputRef}
           id={inputId}
           type="file"
-          accept={UPLOAD_EXTENSIONS.join(",")}
+          accept={formats.join(",")}
           className="peer sr-only"
           aria-describedby={`${inputId}-status`}
           onChange={(e) => {
@@ -292,7 +288,7 @@ function DropSlot({
         />
         <label
           htmlFor={inputId}
-          className="inline-flex h-7 cursor-pointer items-center gap-1.5 border border-rule bg-surface px-2.5 text-xs font-medium text-ink hover:bg-page peer-focus-visible:ring-2 peer-focus-visible:ring-ring motion-safe:transition-colors"
+          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border bg-surface px-2.5 text-xs font-medium text-ink hover:bg-page peer-focus-visible:ring-2 peer-focus-visible:ring-ring motion-safe:transition-colors"
         >
           <FileUp aria-hidden className="size-3.5" />
           {state?.file ? "Replace file" : "Choose file"}
@@ -333,7 +329,7 @@ function DropSlot({
         ) : null}
         {state?.status === "needs-api" ? (
           <Status tone="neutral" className="whitespace-normal">
-            Needs API update: POST /v1/frames/inspect is not on this API, so {state.file.name} cannot be previewed.
+            Needs API v2: POST /v1/frames/inspect
           </Status>
         ) : null}
         {state?.status === "ok" ? <InspectCard file={state.file} info={state.info} /> : null}
@@ -343,8 +339,9 @@ function DropSlot({
 }
 
 function InspectCard({ file, info }: { file: File; info: FrameInspect }) {
+  const sensorLabel = useSensorLabel();
   return (
-    <div className="border border-rule bg-surface">
+    <div className="rounded-lg border bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-2 py-1.5">
         <span className="min-w-0 truncate font-mono text-xs text-ink" title={info.filename}>
           {info.filename}
@@ -369,14 +366,8 @@ function InspectCard({ file, info }: { file: File; info: FrameInspect }) {
         <Fact k="BT mean">{fmtNum(info.bt_mean, 1)} K</Fact>
         <Fact k="NaN share">{fmtPct(info.nan_fraction)}</Fact>
         <Fact k="Sensor">{info.sensor_guess ? `${sensorLabel(info.sensor_guess)} (guessed)` : "Not recognised"}</Fact>
-        <Fact k="Time">{info.timestamp_guess ? `${fmtTime(info.timestamp_guess)} (guessed)` : "Not in name or attributes"}</Fact>
+        <Fact k="Time">{info.timestamp_guess ? `${fmtTime(info.timestamp_guess)} (guessed)` : "Not found"}</Fact>
       </dl>
-      {!info.valid_bt_range ? (
-        <p className="border-t border-rule px-2 py-1.5 text-xs text-ink-muted">
-          Values do not look like brightness temperature in kelvin. Check the variable and units; the model will
-          still run, but its output will not be meaningful.
-        </p>
-      ) : null}
     </div>
   );
 }

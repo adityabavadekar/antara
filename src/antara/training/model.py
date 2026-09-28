@@ -19,11 +19,7 @@ def _block(cin: int, cout: int) -> nn.Sequential:
 
 
 class GapUNet(nn.Module):
-    """Matches the serving contract: `forward(x0, x2, time_step)` on [0, 1]-normalized BT.
-
-    `gap_min` defaults to 60 so the API, which does not pass it yet, gets INSAT's gap.
-    Inputs of any size are padded to a multiple of 8 and cropped back.
-    """
+    """`forward(x0, x2, time_step)` on normalized BT; `gap_min` defaults to INSAT's 60 for the API."""
 
     def __init__(self, width: int = 32, residual_scale: float = 0.25) -> None:
         super().__init__()

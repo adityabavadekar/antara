@@ -1,45 +1,38 @@
-import { Clock, Wand2 } from "lucide-react";
+import { ArrowRight, Clock, Wand2 } from "lucide-react";
 import Link from "next/link";
 
 import { Panel } from "@/components/layout/panel";
 import type { CorpusCoverage, Probe } from "@/lib/api";
-import { fmtTime, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtTime } from "@/lib/format";
+import { cn } from "@/lib/utils";
 
-/** The two things an operator does next. Disabled with the reason when no local frames exist. */
-export function QuickActions({ coverage }: { coverage: Probe<CorpusCoverage> }) {
+export async function QuickActions({ coverage, className }: { coverage: Probe<CorpusCoverage>; className?: string }) {
+  const sensorLabel = await getSensorLabel();
   const sensors = coverage.state === "ok" && coverage.data.available !== false ? (coverage.data.sensors ?? []) : null;
   const usable = sensors?.filter((s) => (s.frames_local ?? 0) >= 2) ?? [];
-  // Latest densified sequence: the sensor whose local frames reach furthest forward.
   const latest = [...usable].sort((a, b) => (a.last ?? "").localeCompare(b.last ?? "")).at(-1) ?? null;
-  const reason =
-    sensors === null
-      ? "the corpus index could not be read, so there is no way to know which frames exist"
-      : usable.length === 0
-        ? "no sensor has two local frames; copy .h5 files next to frames/<sensor>/index.csv"
-        : null;
+  const reason = sensors === null ? "Corpus index unavailable" : usable.length === 0 ? "No local frames" : null;
 
   return (
-    <Panel title="Quick actions" id="overview-actions">
-      <ul className="grid gap-px bg-rule sm:grid-cols-2">
-        <li className="bg-surface">
+    <Panel title="Quick actions" id="overview-actions"
+      className={className}>
+      <ul className="grid gap-3 px-4 pb-4 sm:grid-cols-2">
+        <li>
           <Action
             href="/inference"
-            icon={<Wand2 aria-hidden className="size-5 shrink-0 text-primary" />}
+            icon={Wand2}
             title="Run an interpolation"
-            detail="Pick a frame pair, synthesize the midpoint, compare against truth and the linear blend."
+            detail="Frame pair, synthesized midpoint, comparison"
             disabledReason={reason}
           />
         </li>
-        <li className="bg-surface">
+        <li>
           <Action
             href={latest ? `/timeline?sensor=${encodeURIComponent(latest.sensor)}` : "/timeline"}
-            icon={<Clock aria-hidden className="size-5 shrink-0 text-primary" />}
-            title="Open the latest densified sequence"
-            detail={
-              latest
-                ? `${sensorLabel(latest.sensor)}, frames up to ${fmtTime(latest.last)}.`
-                : "The newest local frames with synthesized frames between them."
-            }
+            icon={Clock}
+            title="Latest densified sequence"
+            detail={latest ? `${sensorLabel(latest.sensor)}, up to ${fmtTime(latest.last)}` : "Newest local frames"}
             disabledReason={reason}
           />
         </li>
@@ -50,36 +43,39 @@ export function QuickActions({ coverage }: { coverage: Probe<CorpusCoverage> }) 
 
 function Action({
   href,
-  icon,
+  icon: Icon,
   title,
   detail,
   disabledReason,
 }: {
   href: string;
-  icon: React.ReactNode;
+  icon: typeof Wand2;
   title: string;
   detail: string;
   disabledReason: string | null;
 }) {
   const body = (
     <>
-      {icon}
-      <span className="min-w-0">
-        <span className="block text-sm font-semibold">{title}</span>
-        <span className="mt-0.5 block text-xs text-ink-muted">{detail}</span>
-        {disabledReason ? <span className="mt-1 block text-xs text-ink-muted">Unavailable: {disabledReason}.</span> : null}
+      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <Icon aria-hidden className="size-4" />
       </span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-foreground">{title}</span>
+        <span className="block truncate text-xs text-muted-foreground">{disabledReason ?? detail}</span>
+      </span>
+      {!disabledReason ? <ArrowRight aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
     </>
   );
+  const cls = "flex items-center gap-3 rounded-lg border px-3 py-3";
   if (disabledReason) {
     return (
-      <span aria-disabled="true" className="flex items-start gap-3 px-4 py-3 text-ink-muted">
+      <span aria-disabled="true" className={cn(cls, "opacity-60")}>
         {body}
       </span>
     );
   }
   return (
-    <Link href={href} className="flex items-start gap-3 px-4 py-3 text-primary hover:bg-page">
+    <Link href={href} className={cn(cls, "hover:bg-muted/50 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none")}>
       {body}
     </Link>
   );

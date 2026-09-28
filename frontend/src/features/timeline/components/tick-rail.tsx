@@ -7,10 +7,7 @@ import type { TimelineFrame } from "@/lib/api";
 import { fmtClock, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-/** One mark per frame. Native and interpolated differ three ways at once, so the rail reads
- *  in greyscale: shape (filled circle on a tall solid stem against a hollow diamond on a short
- *  dashed stem), a text letter (N / I) and colour. When an interpolated frame is current, its
- *  two source natives carry a "source" label and the span between them is banded. */
+/** Native and interpolated differ by shape, letter and colour, so the rail reads in greyscale. */
 export function TickRail({
   frames,
   current,

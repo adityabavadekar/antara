@@ -1,12 +1,15 @@
 import { TableScroll } from "@/components/layout/panel";
 import type { SensorCoverage } from "@/lib/api";
-import { fmtInt, fmtMinutes, fmtNum, fmtPct, fmtTime, sensorLabel } from "@/lib/format";
+import { getConfig, getSensorLabel } from "@/lib/config";
+import { fmtInt, fmtMinutes, fmtNum, fmtPct, fmtTime } from "@/lib/format";
 
 const th = "px-3 py-2 font-medium whitespace-nowrap";
 const td = "px-3 py-2 whitespace-nowrap";
 
 /** One row per sensor: what the index holds, what is copied locally, and what is missing. */
-export function CoverageTable({ sensors }: { sensors: SensorCoverage[] }) {
+export async function CoverageTable({ sensors }: { sensors: SensorCoverage[] }) {
+  const sensorLabel = await getSensorLabel();
+  const cloudK = (await getConfig())?.cloud_threshold_k;
   return (
     <TableScroll label="Coverage per sensor">
       <table className="w-full text-sm">
@@ -22,7 +25,7 @@ export function CoverageTable({ sensors }: { sensors: SensorCoverage[] }) {
             <th scope="col" className={`${th} text-right`}>Largest gap</th>
             <th scope="col" className={th}>Triplets per gap</th>
             <th scope="col" className={`${th} text-right`}>Mean BT</th>
-            <th scope="col" className={`${th} text-right`}>Cloud &lt;240 K</th>
+            <th scope="col" className={`${th} text-right`}>Cloud &lt;{cloudK} K</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-rule">

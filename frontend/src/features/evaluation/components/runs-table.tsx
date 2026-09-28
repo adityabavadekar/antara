@@ -1,22 +1,24 @@
 import { ExternalLink } from "@/components/layout/external-link";
 import { Status } from "@/components/layout/status";
 import { TableScroll } from "@/components/layout/panel";
-import { mlflowRunLink, type EvalRun } from "@/lib/api";
+import { mlflowRunLink, type EvalRun, type MetricSpec } from "@/lib/api";
+import { metricHeading } from "@/lib/config";
 import { fmtNum, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const th = "px-3 py-2 font-medium whitespace-nowrap";
 const td = "px-3 py-2 whitespace-nowrap";
 
-/** Every finished run on the test split, best SSIM first, with the linear-blend baseline
- *  kept in the ranking as the reference a model has to beat. */
+/** The linear-blend baseline stays in the ranking as the reference to beat. */
 export function RunsTable({
   runs,
   baselineId,
   servedRunId = null,
   mlflow = null,
+  metrics,
 }: {
   runs: EvalRun[];
+  metrics: MetricSpec[];
   baselineId: string | null;
   servedRunId?: string | null;
   mlflow?: string | null;
@@ -31,10 +33,11 @@ export function RunsTable({
             <th scope="col" className={th}>Run</th>
             <th scope="col" className={th}>Group</th>
             <th scope="col" className={th}>Train sensors</th>
-            <th scope="col" className={`${th} text-right`}>SSIM ↑</th>
-            <th scope="col" className={`${th} text-right`}>L1 K ↓</th>
-            <th scope="col" className={`${th} text-right`}>PSNR ↑</th>
-            <th scope="col" className={`${th} text-right`}>Dice 240 K ↑</th>
+            {metrics.map((m) => (
+              <th key={m.key} scope="col" className={`${th} text-right`}>
+                {metricHeading(m)}
+              </th>
+            ))}
             <th scope="col" className={`${th} text-right`}>Best epoch</th>
           </tr>
         </thead>
@@ -65,10 +68,11 @@ export function RunsTable({
                 </th>
                 <td className={td}>{r.group ?? "-"}</td>
                 <td className={`${td} text-xs`}>{r.train_sensors?.split(",").join(", ") ?? "-"}</td>
-                <td className={`${td} text-right tabular`}>{fmtNum(r.test.ssim_mean, 3)}</td>
-                <td className={`${td} text-right tabular`}>{fmtNum(r.test.l1_k_mean, 2)}</td>
-                <td className={`${td} text-right tabular`}>{fmtNum(r.test.psnr_mean, 2)}</td>
-                <td className={`${td} text-right tabular`}>{fmtNum(r.test.dice_240k_mean, 3)}</td>
+                {metrics.map((m) => (
+                  <td key={m.key} className={`${td} text-right tabular`}>
+                    {fmtNum(r.test[`${m.key}_mean`], m.digits)}
+                  </td>
+                ))}
                 <td className={`${td} text-right tabular`}>{r.best_epoch ?? "-"}</td>
               </tr>
             );

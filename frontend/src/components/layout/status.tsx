@@ -22,7 +22,7 @@ export function Status({
   tone: Tone;
   children: React.ReactNode;
   className?: string;
-  /** Inline text form without the box, for dense lines such as the notice line. */
+  /** Inline text form without the box. */
   bare?: boolean;
 }) {
   const Icon = ICONS[tone];
@@ -30,7 +30,7 @@ export function Status({
     <span
       className={cn(
         "inline-flex items-center gap-1.5 text-xs whitespace-nowrap",
-        !bare && "border px-1.5 py-0.5",
+        !bare && "rounded-md border px-1.5 py-0.5",
         tone === "good" && "border-success/40 text-success",
         tone === "bad" && "border-error/40 text-error",
         tone === "warn" && "border-warn/50 text-warn",

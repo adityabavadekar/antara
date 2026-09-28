@@ -1,6 +1,7 @@
+import type { LucideIcon } from "lucide-react";
+
 import { cn } from "@/lib/utils";
 
-/** One headline number with its unit and a short qualifier: a stat tile, not a chart. */
 export function Stat({
   label,
   value,
@@ -15,18 +16,47 @@ export function Stat({
   className?: string;
 }) {
   return (
-    <div className={cn("min-w-0 bg-surface px-4 py-3", className)}>
-      <dt className="text-xs text-ink-muted">{label}</dt>
-      <dd className="mt-0.5 text-lg leading-tight text-ink tabular">
+    <div className={cn("min-w-0 rounded-lg border bg-card px-3 py-2.5", className)}>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="mt-1 text-xl leading-tight font-semibold tabular">
         {value}
-        {unit ? <span className="ml-1 text-xs text-ink-muted">{unit}</span> : null}
+        {unit ? <span className="ml-1 text-xs font-normal text-muted-foreground">{unit}</span> : null}
       </dd>
-      {hint ? <dd className="mt-0.5 text-xs text-ink-muted">{hint}</dd> : null}
+      {hint ? <dd className="mt-0.5 text-xs text-muted-foreground">{hint}</dd> : null}
     </div>
   );
 }
 
-/** Tiles separated by 1px rules. */
 export function StatGrid({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <dl className={cn("grid gap-px bg-rule", className)}>{children}</dl>;
+  return <dl className={cn("grid gap-3 px-4 pb-4", className)}>{children}</dl>;
+}
+
+export function StatCard({
+  label,
+  value,
+  unit,
+  hint,
+  icon: Icon,
+  className,
+}: {
+  label: string;
+  value: React.ReactNode;
+  unit?: string;
+  hint?: React.ReactNode;
+  icon?: LucideIcon;
+  className?: string;
+}) {
+  return (
+    <div className={cn("min-w-0 rounded-xl border bg-card p-4 shadow-sm", className)}>
+      <div className="flex items-center justify-between gap-2">
+        <dt className="text-sm font-medium">{label}</dt>
+        {Icon ? <Icon aria-hidden className="size-4 text-muted-foreground" /> : null}
+      </div>
+      <dd className="mt-2 truncate text-2xl font-bold tabular">
+        {value}
+        {unit ? <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span> : null}
+      </dd>
+      {hint ? <dd className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</dd> : null}
+    </div>
+  );
 }

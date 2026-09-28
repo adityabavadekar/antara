@@ -10,8 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-/** Fetch JSON from the API, raising ApiError so a route can render a real message
- *  rather than an empty state that hides the failure. */
+/** Throws ApiError so a route renders a real message, not an empty state. */
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
@@ -24,8 +23,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** Like `api`, but a failure carries the server's `detail` (FastAPI 404/422 text), which
- *  names the fix ("no local frame at T2 ...") instead of a bare status code. */
+/** Like `api`, but the error carries the server's FastAPI `detail`. */
 export async function apiDetail<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -69,14 +67,13 @@ export type Health = {
   latency_baseline_ms?: number | null;
 };
 
-/** Fields every endpoint may carry when a data source is missing: HTTP 200 with
- *  `available: false` and a human reason, never fake numbers. */
+/** HTTP 200 with `available: false` and a human reason when a data source is missing. */
 export type Availability = {
   available: boolean;
   reason?: string;
 };
 
-/** Server-rendered thermal image. BT images span 180-330 K; the error map spans 0-15 K. */
+/** Server-rendered thermal image; the range it spans is in vmin_k / vmax_k. */
 export type ThermalImage = {
   png_b64: string;
   width: number;
@@ -84,6 +81,60 @@ export type ThermalImage = {
   vmin_k: number;
   vmax_k: number;
 };
+
+// GET /v1/config
+
+export type Rgb = [number, number, number];
+export type ColorStops = [number, Rgb][];
+
+export type SensorInfo = {
+  id: string;
+  label: string;
+  band: string | null;
+  cadence_min: number;
+  gaps_min: number[];
+  local_frames: number;
+};
+
+export type BtClass = { below_k: number | null; label: string };
+export type LegendZone = { from_k: number; to_k: number; label: string };
+
+export type MetricSpec = {
+  key: string;
+  label: string;
+  unit: string;
+  digits: number;
+  higher_is_better: boolean;
+};
+
+export type AppConfig = {
+  sensors: SensorInfo[];
+  bt_display_k: [number, number];
+  bt_valid_k: [number, number];
+  error_display_k: [number, number];
+  cloud_threshold_k: number;
+  bt_classes: BtClass[];
+  legend_ticks_k: number[];
+  legend_zones_k: LegendZone[];
+  crop: { sizes: number[]; default: number; timeline_default: number; min: number; max: number };
+  upload: { max_bytes: number; formats: string[]; default_gap_min: number };
+  colormaps: { thermal: { stops: ColorStops }; error: { stops: ColorStops } };
+  metrics: MetricSpec[];
+};
+
+/** Null when the API has no /v1/config (older API) or is unreachable. */
+export async function fetchConfig(): Promise<AppConfig | null> {
+  try {
+    const res = await fetch(`${API_BASE}/v1/config`, {
+      headers: { Accept: "application/json" },
+      next: { revalidate: 300 },
+      signal: AbortSignal.timeout(5_000),
+    });
+    return res.ok ? ((await res.json()) as AppConfig) : null;
+  } catch {
+    return null;
+  }
+}
 
 export type Crop = {
   row: number;
@@ -164,8 +215,7 @@ export type InterpolateIndexedRequest = {
   include_arrays?: boolean;
 };
 
-/** Row-major uint8 BT codes, base64. Code `nan_code` (0) is NaN / off-disk; codes 1..255
- *  map linearly to vmin_k..vmax_k: K = vmin + (code - 1) / 254 * (vmax - vmin). */
+/** uint8 BT codes, base64; 0 is NaN, else K = vmin + (code - 1) / 254 * (vmax - vmin). */
 export type BtArray = {
   u8_b64: string;
   width: number;
@@ -363,8 +413,7 @@ export type ModelInfo = Availability & {
   mlflow_model_url?: string | null;
 };
 
-/** `card` on GET /v1/model/info (API contract v2). Every list may be empty; failure modes
- *  are data-derived statements from the API, never written here. */
+/** Failure modes are API-derived statements, never written here. */
 export type ModelCard = {
   intended_use?: string | null;
   out_of_scope?: string[] | null;
@@ -466,15 +515,13 @@ export type ActivityItem = {
 
 export type Activity = Availability & { items: ActivityItem[] };
 
-/** Outcome of a request that may legitimately be absent (a v2 endpoint on a v1 API).
- *  `missing` means the route does not exist (404), which is a version problem, not an outage. */
+/** `missing` means a 404 route: a version gap, not an outage. */
 export type Probe<T> =
   | { state: "ok"; data: T }
   | { state: "missing"; message: string }
   | { state: "error"; message: string };
 
-/** Fetch JSON without throwing: the caller renders ok / missing endpoint / failure
- *  differently. Works in server and client components. */
+/** Fetch JSON without throwing; works in server and client components. */
 export async function probe<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<Probe<T>> {
   const { timeoutMs = 10_000, ...rest } = init ?? {};
   const ctl = new AbortController();

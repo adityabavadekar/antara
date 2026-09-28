@@ -1,8 +1,4 @@
-"""Router A of the API contract: corpus coverage, frame listing, indexed inference, timeline.
-
-Everything here reads `data_root/frames/<sensor>/index.csv` and the `.h5` files beside it.
-Coverage uses the full index; anything that needs pixels only uses rows whose file is local.
-"""
+"""Corpus routes; coverage reads the full index, anything needing pixels only local rows."""
 
 from __future__ import annotations
 
@@ -42,14 +38,8 @@ DEFAULT_CROP = 512
 DEFAULT_TIMELINE_CROP = 384
 MAX_TIMELINE_COUNT = 24
 MAX_FRAMES_LIMIT = 5000
-# Rendered PNGs are capped at this many pixels per side, so a 1024 crop response
-# (five images) stays around the size of a 512 one. Metrics are always computed at full resolution.
+# Cap rendered PNG sides so a 1024 crop response stays near a 512 one; metrics use full resolution.
 MAX_IMAGE_SIDE = 512
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _config(sensor: str) -> SensorConfig:
@@ -135,10 +125,7 @@ def interpolation_payload(
     truth: np.ndarray | None,
     include_arrays: bool,
 ) -> dict[str, Any]:
-    """Model + blend on one crop: images, optional arrays, metrics, stats and latency.
-
-    Shared by the indexed and upload endpoints, so both answer the same shape.
-    """
+    """Model + blend on one crop; shared by the indexed and upload endpoints."""
     pred, result = _synthesize(sensor, a0, a2)
     blend = 0.5 * (a0 + a2)
     abs_err = np.abs(pred - truth) if truth is not None else None
@@ -187,11 +174,6 @@ def parse_center(value: str | None) -> tuple[int, int] | None:
     except ValueError:
         raise HTTPException(status_code=422, detail="'center' must be 'row,col' integers") from None
     return r, c
-
-
-# ---------------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------------
 
 
 def _coverage() -> dict[str, Any]:
@@ -361,11 +343,6 @@ def _interpolate_export(req: IndexedInterpolateRequest) -> bytes:
         )
         content = path.read_bytes()
     return cache.pack_attachment(name, "application/x-netcdf", content)
-
-
-# ---------------------------------------------------------------------------
-# Timeline (densified sequence) and its exports
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -543,12 +520,7 @@ def _timeline_export(
     return cache.pack_attachment(name, "application/x-netcdf", content)
 
 
-# ---------------------------------------------------------------------------
-# Routes, through the response cache
-#
-# Keys hold everything the answer depends on: request parameters, the served model version and
-# the sensor's index.csv mtime (plus the data root, so two corpora never share entries).
-# ---------------------------------------------------------------------------
+# Cache keys hold every input: request params, served model version, index.csv mtime, data root.
 
 CORPUS_TTL_S = 600
 INFERENCE_TTL_S = 3600

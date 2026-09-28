@@ -1,6 +1,4 @@
-/** Types and transport for the Inference and Timeline workspaces (API contract v2 additions).
- *  Uploads go through XMLHttpRequest because `fetch` cannot report upload progress; downloads
- *  stream through `fetch` so progress is real when the server sends a Content-Length. */
+/** Uploads use XMLHttpRequest because `fetch` cannot report upload progress. */
 
 import {
   API_BASE,
@@ -11,9 +9,6 @@ import {
   type FrameMetrics,
   type ThermalImage,
 } from "@/lib/api";
-
-export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
-export const UPLOAD_EXTENSIONS = [".nc", ".h5", ".hdf5", ".npz", ".npy"] as const;
 
 // POST /v1/frames/inspect
 
@@ -32,8 +27,7 @@ export type FrameInspect = {
   valid_bt_range: boolean;
 };
 
-// Richer metrics (v2). Every v2 field is optional so an older API still type-checks and the
-// table can say which values need the API update.
+// Every v2 field is optional so an older API still type-checks.
 
 export type MetricsV2 = FrameMetrics & {
   mae_k?: number | null;
@@ -90,9 +84,7 @@ export function interpolateIndexedV2(body: IndexedRequest): Promise<InterpolateR
   });
 }
 
-/** FastAPI answers an unknown route with 404 `{"detail": "Not Found"}` (or 405 for a method it
- *  lacks), which is how an older API without a v2 endpoint shows up. A 404 about a sensor or
- *  timestamp carries its own detail text and is a real error, not a missing endpoint. */
+/** A bare 404 "Not Found" or 405 means an older API lacks the route; other 404s are real errors. */
 export function isMissingEndpoint(e: unknown): boolean {
   if (!(e instanceof ApiError)) return false;
   if (e.status === 405) return true;
@@ -115,8 +107,7 @@ function parseDetail(text: string): string {
   return "";
 }
 
-/** Multipart POST with upload progress. Resolves with parsed JSON, rejects with ApiError
- *  carrying the server's detail. `signal` aborts the request. */
+/** Multipart POST with upload progress; rejects with ApiError carrying the server's detail. */
 export function postMultipart<T>(
   path: string,
   form: FormData,

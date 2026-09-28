@@ -1,9 +1,4 @@
-"""Read-only MLflow queries for the API: model registry, evaluation runs, last training run.
-
-Fail-soft by design. Every query is wrapped, times out fast and is cached for `CACHE_TTL_S`, so
-an unreachable tracking server costs one short failure per minute and the API still answers 200
-with `available: false` and a reason. Nothing here ever writes to MLflow.
-"""
+"""Read-only, fail-soft MLflow queries: short timeouts, cached, `available: false` on failure."""
 
 from __future__ import annotations
 
@@ -64,8 +59,6 @@ def _client() -> Any:
     return MlflowClient(tracking_uri=get_settings().mlflow_tracking_uri)
 
 
-# --------------------------------------------------------------------------- cache
-
 _cache_lock = threading.Lock()
 _cache: dict[tuple, tuple[float, Any]] = {}
 
@@ -76,11 +69,7 @@ def clear_cache() -> None:
 
 
 def _cached(key: tuple, fn: Callable[[], Any]) -> Any:
-    """Return `fn()` cached per key. `RegistryUnavailableError` is cached too, as a failure.
-
-    Two layers: this process's dict (L1), then Redis (L2, successes only), so answers survive
-    an API restart and a failure is never shared beyond the process that saw it.
-    """
+    """`fn()` cached per key: process dict, then Redis (successes only); failures are cached too."""
     from antara.serving import cache
 
     now = time.monotonic()
@@ -124,9 +113,6 @@ def _short(exc: BaseException, limit: int = 200) -> str:
 def _key(name: str) -> tuple:
     s = get_settings()
     return (name, s.mlflow_tracking_uri, s.mlflow_experiment, s.model_name, s.model_alias)
-
-
-# --------------------------------------------------------------------------- helpers
 
 
 def iso_ms(ms: int | None) -> str | None:
@@ -214,9 +200,6 @@ def _is_training_run(run: Any) -> bool:
     return tags.get("model") != BASELINE_MODEL_TAG and tags.get("group") != "eda"
 
 
-# --------------------------------------------------------------------------- queries
-
-
 def evaluation_runs() -> dict[str, Any]:
     """Finished runs with test metrics, newest first, and the baseline run separately."""
     experiment = get_settings().mlflow_experiment
@@ -248,11 +231,7 @@ def evaluation_runs() -> dict[str, Any]:
 
 
 def last_training_run() -> dict[str, Any] | None:
-    """The most recently ended FINISHED training run (not baseline, not EDA), or None.
-
-    Raises `RegistryUnavailableError` when MLflow cannot answer, so callers can tell "never trained"
-    from "cannot know".
-    """
+    """Newest FINISHED training run or None; raises `RegistryUnavailableError` if MLflow can't say."""
 
     def fetch() -> dict[str, Any] | None:
         runs = [r for r in _finished_runs(_client()) if _is_training_run(r) and r.info.end_time]
@@ -269,11 +248,7 @@ def last_training_run() -> dict[str, Any] | None:
 
 
 def model_registry() -> dict[str, Any]:
-    """Registered model detail for the alias, its versions and lineage.
-
-    Always returns the keys `registry`, `versions`, `lineage`; when MLflow is unreachable or the
-    model/alias is missing, `registry` is None and `registry_reason` says why.
-    """
+    """Alias detail, versions and lineage; on failure `registry` is None with `registry_reason`."""
     settings = get_settings()
     name, alias = settings.model_name, settings.model_alias
 
@@ -359,8 +334,6 @@ def model_registry() -> dict[str, Any]:
     except RegistryUnavailableError as exc:
         return {"registry": None, "registry_reason": str(exc), "versions": [], "lineage": None}
 
-
-# --------------------------------------------------------------------------- activity
 
 ACTIVITY_MAX_RUNS = 200
 _RUN_STATUS = {"FINISHED": "ok", "FAILED": "failed", "RUNNING": "running", "KILLED": "failed"}
@@ -453,8 +426,7 @@ def _activity_items() -> list[dict[str, Any]]:
         )
     for alias, version in sorted((getattr(model, "aliases", None) or {}).items()):
         mv = by_version.get(str(version))
-        # MLflow records no time for an alias move; the version's last update is the closest
-        # recorded moment, and the detail says so.
+        # MLflow records no alias-move time; the version's last update is the closest moment.
         stamp = getattr(mv, "last_updated_timestamp", None) if mv is not None else None
         items.append(
             {

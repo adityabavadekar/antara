@@ -3,7 +3,8 @@
 import { History, RotateCcw, Trash2 } from "lucide-react";
 import { useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
-import { fmtNum, fmtTime, sensorLabel } from "@/lib/format";
+import { useSensorLabel } from "@/components/config-provider";
+import { fmtNum, fmtTime } from "@/lib/format";
 import { clearSessions, useSessions, type Session } from "@/features/inference/lib/sessions";
 
 /** A coarse wall clock for "5 min ago": ticks every 30 s while mounted, 0 on the server. */
@@ -27,20 +28,20 @@ function ago(iso: string, now: number): string {
   return `${Math.round(s / 86400)} d ago`;
 }
 
-/** The last eight runs, kept in this browser only. A corpus run reloads its whole view with
- *  one click; an upload run is listed for reference, since its files were never stored. */
+/** Kept in this browser only; upload runs cannot reload since their files were never stored. */
 export function RecentSessions({ onReload, disabled }: { onReload: (s: Session) => void; disabled: boolean }) {
+  const sensorLabel = useSensorLabel();
   const sessions = useSessions();
   const now = useSyncExternalStore(subscribeClock, getClock, () => 0);
 
   return (
     <section aria-labelledby="inf-recent" className="border-t border-rule">
       <div className="flex items-center justify-between gap-2 px-3 pt-3 pb-1">
-        <h3 id="inf-recent" className="flex items-center gap-1.5 text-xs font-semibold text-ink uppercase">
+        <h3 id="inf-recent" className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
           <History aria-hidden className="size-3.5" /> Recent sessions
         </h3>
         {sessions.length ? (
-          <Button type="button" variant="ghost" size="xs" onClick={clearSessions} title="Forget the runs kept in this browser">
+          <Button type="button" variant="ghost" size="xs" onClick={clearSessions} title="Clear sessions">
             <Trash2 aria-hidden /> Clear
           </Button>
         ) : null}
@@ -74,10 +75,10 @@ export function RecentSessions({ onReload, disabled }: { onReload: (s: Session) 
                   aria-label={`Reload ${title}`}
                   title={
                     !reloadable
-                      ? "Uploaded files are not kept; upload them again to rerun"
+                      ? "Files not kept"
                       : disabled
-                        ? "Wait for the current run to finish"
-                        : "Reload this view and rerun it"
+                        ? "Run in progress"
+                        : "Reload and rerun"
                   }
                   onClick={() => onReload(s)}
                 >
@@ -88,9 +89,7 @@ export function RecentSessions({ onReload, disabled }: { onReload: (s: Session) 
           })}
         </ul>
       ) : (
-        <p className="px-3 pb-3 text-xs text-ink-muted">
-          No runs yet in this browser. Each finished run is kept here (last 8) and reloads with one click.
-        </p>
+        <p className="px-3 pb-3 text-xs text-ink-muted">No sessions</p>
       )}
     </section>
   );

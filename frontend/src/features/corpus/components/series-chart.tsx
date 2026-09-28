@@ -10,8 +10,6 @@ type Band = { from: number; to: number };
 const W = 600;
 const H = 100;
 
-/** One measure over time as a thin line over a faint area, with index gaps shaded.
- *  Hover or arrow keys move a crosshair; the readout above states the exact value. */
 export function SeriesChart({
   label,
   points: raw,

@@ -1,15 +1,4 @@
-"""Fail-soft Redis response cache, plus HTTP validators (ETag / 304) for cached GETs.
-
-Redis is an accelerator, never a dependency: with `ANTARA_REDIS_URL` unset or the server down,
-every call is a no-op (one warning, a reconnect attempt at most every `RETRY_S`), and handlers
-compute as if there were no cache. Socket timeouts are short, so a hung Redis costs a request
-at most a fraction of a second.
-
-Keys are `antara:v1:<kind>:<sha256 of canonical params>`. Callers put everything the value
-depends on into the params (served model version, index mtimes), so a promotion or a re-ingest
-misses naturally instead of needing an invalidation step. Values are zlib-compressed and values
-over `MAX_VALUE_BYTES` are not stored.
-"""
+"""Fail-soft Redis response cache (a no-op when unset or down) plus ETag/304 validators."""
 
 from __future__ import annotations
 
@@ -135,9 +124,6 @@ def make_key(kind: str, params: dict[str, Any]) -> str:
     return f"{PREFIX}:{kind}:{hashlib.sha256(canonical.encode()).hexdigest()}"
 
 
-# --------------------------------------------------------------------------- bytes / json
-
-
 def get_bytes(kind: str, key: str) -> bytes | None:
     client = _client()
     if client is None:
@@ -207,11 +193,7 @@ def set_json(kind: str, key: str, value: Any, ttl_s: float) -> bool:
 def cached_body(
     kind: str, params: dict[str, Any], ttl_s: float, compute: Callable[[], bytes]
 ) -> tuple[bytes, str, str]:
-    """(body, key, status): cached bytes, or `compute()` stored for next time.
-
-    `status` is hit, miss, skip (Redis unset or down) or off (`ttl_s <= 0`: validators only).
-    Exceptions from `compute` (HTTP 4xx included) propagate and nothing is stored.
-    """
+    """(body, key, status); status is hit, miss, skip (no Redis) or off (`ttl_s <= 0`)."""
     key = make_key(kind, params)
     if ttl_s <= 0:
         return compute(), key, "off"
@@ -226,16 +208,8 @@ def cached_body(
     return body, key, "miss"
 
 
-# --------------------------------------------------------------------------- HTTP
-
-
 def etag_for(key: str, body: bytes | None) -> str:
-    """Validator over the cache key, and the bytes served when `body` is given.
-
-    Key-only suits inference outputs: the key already holds the model version and index mtime,
-    and the payload carries timings that differ on every recompute. Body-derived suits
-    metadata whose content can change under an unchanged key (MLflow answers, file presence).
-    """
+    """ETag over the key, plus `body` when given (content that can change under one key)."""
     h = hashlib.sha256(key.encode())
     if body is not None:
         h.update(body)

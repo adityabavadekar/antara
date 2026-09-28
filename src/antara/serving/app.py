@@ -1,15 +1,3 @@
-"""Antara Serving API: temporal densification of geostationary thermal-infrared imagery.
-
-Implemented:
-- GET  /health: Operational health, model backend status, and latency baseline.
-- POST /v1/densify/pair: Core temporal frame synthesis between T0 and T2 (also aliased as /interpolate).
-
-Endpoint Skeletons:
-- POST /v1/densify/series: Skeleton for multi-frame 24h batch densification.
-- GET  /v1/visualize/preview: Skeleton for visual loop and frame animation previews.
-- GET  /v1/model/info: Skeleton for model card, architecture, and lineage parameters.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -41,20 +29,12 @@ from antara.serving.inference import (
 
 log = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Global Prometheus Metrics
-# ---------------------------------------------------------------------------
 
 PIXEL_ANOMALY_COUNTER = Counter(
     "invalid_bt_pixel_count",
     "Number of pixels outside the 150-350K valid brightness temperature range",
     ["sensor"],
 )
-
-
-# ---------------------------------------------------------------------------
-# Request Schemas
-# ---------------------------------------------------------------------------
 
 
 class DensifyPairRequest(BaseModel):
@@ -105,11 +85,6 @@ class DensifySeriesRequest(BaseModel):
     )
     output_path: str | None = Field(default=None, description="Optional NetCDF output path")
     index_path: str | None = Field(default=None, description="Index.csv used for frame lookup")
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _resolve_array(
@@ -183,11 +158,6 @@ def _resolve_gap_min(req: DensifyPairRequest) -> int | None:
     return resolved_gap
 
 
-# ---------------------------------------------------------------------------
-# Application Factory
-# ---------------------------------------------------------------------------
-
-
 def _warm_drift_references() -> None:
     """Build drift references off the request path; the first GOES check otherwise takes ~10 s."""
     from antara.serving import routes_ops
@@ -218,8 +188,7 @@ def create_app() -> FastAPI:
         summary="Temporal densification of geostationary thermal-infrared imagery",
     )
 
-    # Production sets ANTARA_CORS_ORIGIN_REGEX to the frontend's origins; unset means any
-    # origin, for local development. No cookies are used, so credentials stay off.
+    # Unset ANTARA_CORS_ORIGIN_REGEX allows any origin (local dev); no cookies, so no credentials.
     origin_regex = os.getenv("ANTARA_CORS_ORIGIN_REGEX")
     app.add_middleware(
         CORSMiddleware,
@@ -230,6 +199,7 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    from antara.serving.routes_config import router as config_router
     from antara.serving.routes_corpus import router as corpus_router
     from antara.serving.routes_ops import router as ops_router
     from antara.serving.routes_platform import router as platform_router
@@ -239,10 +209,7 @@ def create_app() -> FastAPI:
     app.include_router(upload_router)
     app.include_router(ops_router)
     app.include_router(platform_router)
-
-    # -----------------------------------------------------------------------
-    # Implemented Endpoints
-    # -----------------------------------------------------------------------
+    app.include_router(config_router)
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -274,13 +241,10 @@ def create_app() -> FastAPI:
                 detail=f"Shape mismatch: T0 {arr_t0.shape} vs T2 {arr_t2.shape}",
             )
 
-        # --- PROMETHEUS TRACKING ---
-        # Track anomalous pixels directly from NumPy arrays before inference
         sensor_label = req.sensor or "unknown"
         invalid_t0 = int(np.sum((arr_t0 < 150) | (arr_t0 > 350)))
         invalid_t2 = int(np.sum((arr_t2 < 150) | (arr_t2 > 350)))
         PIXEL_ANOMALY_COUNTER.labels(sensor=sensor_label).inc(invalid_t0 + invalid_t2)
-        # ---------------------------
 
         target: np.ndarray | None = None
         if req.t1_target is not None or req.t1_target_b64 is not None:
@@ -307,10 +271,6 @@ def create_app() -> FastAPI:
         except Exception as exc:
             log.exception("Pair synthesis error")
             raise HTTPException(status_code=500, detail=f"Synthesis failed: {exc}") from exc
-
-    # -----------------------------------------------------------------------
-    # Skeleton Endpoints (Stubs for planned pipeline capabilities)
-    # -----------------------------------------------------------------------
 
     @app.post("/batch/densify")
     @app.post("/v1/densify/series")
@@ -545,5 +505,4 @@ def create_app() -> FastAPI:
 
 app = create_app()
 
-# Instrument and expose the /metrics endpoint at the very end
 Instrumentator().instrument(app).expose(app)

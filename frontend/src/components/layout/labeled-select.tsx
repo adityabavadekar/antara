@@ -3,7 +3,6 @@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 
-/** A shadcn Select with a visible label bound to its trigger. */
 export function LabeledSelect({
   id,
   label,

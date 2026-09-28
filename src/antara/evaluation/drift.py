@@ -1,10 +1,4 @@
-"""Data drift of the newest indexed frames against the training reference, and the retrain gate.
-
-Computed from `index.csv` statistics only, so it costs no frame decode beyond the one INSAT frame
-`routes_ops` reads to measure the off-disk share. The reference is every frame indexed up to the
-end of the last FINISHED training run (what that model could have trained on); "recent" is every
-frame after it. With no training run, the newest 24 h are compared with everything before.
-"""
+"""Drift of recent index statistics against the last training run's reference; the retrain gate."""
 
 from __future__ import annotations
 

@@ -1,7 +1,4 @@
-/** View state lives in the URL so any view is shareable. Client selectors keep their own
- *  React state and mirror it here with `history.replaceState`, which Next integrates with
- *  `useSearchParams` without a server round trip. Server pages read the same keys from
- *  `searchParams` for the first render. */
+/** View state lives in the URL; `history.replaceState` integrates with Next's `useSearchParams`. */
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 

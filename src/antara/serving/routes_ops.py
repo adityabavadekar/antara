@@ -1,9 +1,4 @@
-"""Router B: drift, monitoring status, model registry and evaluation runs.
-
-Every endpoint answers 200 with `available: false` and a reason when a source (index, local
-frames, MLflow) is missing, never fake numbers. Handlers are sync, so FastAPI runs them in its
-threadpool and a slow MLflow or a first reference build never blocks the event loop.
-"""
+"""Ops routes; a missing source answers 200 with `available: false` and a reason, never fakes."""
 
 from __future__ import annotations
 
@@ -34,15 +29,11 @@ VMIN_K, VMAX_K = 180.0, 330.0
 CLOUD_THRESHOLD_K = 240.0
 # INSAT's LUT maps off-disk space to exactly 180 K; those pixels are not scene.
 INSAT_SPACE_K = 180.0
-# Off-disk share of an INSAT-3DS full disk (fixed by the scan geometry, measured on local
-# frames); used to correct index statistics only when no local frame is available to measure it.
+# Measured off-disk share of an INSAT-3DS disk; corrects index stats when no local frame exists.
 INSAT_OFFDISK_FRACTION_DEFAULT = 0.2716
 PSI_MAX_FRAMES = 8
 PSI_PIXEL_STRIDE = 4
 MAX_FRAME_PIXELS = 6000 * 6000
-
-
-# --------------------------------------------------------------------------- config
 
 
 def _params() -> dict[str, Any]:
@@ -79,8 +70,6 @@ def _mask_space(sensor: str, bt: np.ndarray) -> np.ndarray:
 def _finite_or_none(x: float) -> float | None:
     return float(x) if x is not None and math.isfinite(x) else None
 
-
-# --------------------------------------------------------------------------- references
 
 _ref_lock = threading.Lock()
 _index_refs: dict[str, tuple[tuple, dict[str, Any] | None]] = {}
@@ -136,13 +125,7 @@ def _offdisk_fraction(sensor: str, rows: list[dict]) -> float:
 
 
 def _space_corrected(row: dict, f0: float) -> tuple[float, float, float]:
-    """Index stats of an INSAT frame with the 180 K space pixels removed, from the stats alone.
-
-    The index was computed over the whole disk, space included; the live frame is compared with
-    space masked, so the reference has to be too. With a share f0 at exactly 180 K:
-    on-disk mean m = (mu - f0*180) / (1 - f0), cloud fraction (cf - f0) / (1 - f0), and variance
-    from the pooled-variance identity.
-    """
+    """INSAT index stats with the 180 K space share removed, to match the masked live frame."""
     mu, sd, cf = row["bt_mean"], row["bt_std"], row["cloud_fraction_240k"]
     if not (0.0 < f0 < 1.0) or not row.get("bt_min", math.nan) <= INSAT_SPACE_K:
         return mu, sd, cf
@@ -259,9 +242,6 @@ def _build_hist_reference(sensor: str, paths: list[Path], bins: int) -> dict[str
     return {"hist": counts / total, "pixels": int(total), "frames": used}
 
 
-# --------------------------------------------------------------------------- serialisation
-
-
 def _test_json(d: monitoring.DriftResult) -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": d.name,
@@ -276,9 +256,6 @@ def _test_json(d: monitoring.DriftResult) -> dict[str, Any]:
 
 def _now() -> datetime:
     return datetime.now(UTC)
-
-
-# --------------------------------------------------------------------------- drift/check
 
 
 class DriftCheckRequest(BaseModel):
@@ -394,9 +371,6 @@ def drift_check(req: DriftCheckRequest) -> dict[str, Any]:
     return result
 
 
-# --------------------------------------------------------------------------- monitoring
-
-
 def _sensor_status(sensor: str) -> tuple[dict[str, Any], list[monitoring.DriftResult]]:
     records = telemetry.recent(sensor)
     ref = index_reference(sensor)
@@ -496,9 +470,6 @@ def monitoring_status() -> dict[str, Any]:
     return out
 
 
-# --------------------------------------------------------------------------- registry
-
-
 def _serving() -> dict[str, Any] | None:
     try:
         from antara.serving.inference import pipeline
@@ -516,8 +487,7 @@ def _serving() -> dict[str, Any] | None:
 
 @router.get("/v1/model/info", response_model=None)
 def model_info(request: Request) -> Response:
-    # The MLflow part is cached (L1 + Redis) inside `registry`; here only validators are added,
-    # so an MLflow outage is never pinned for longer than the registry's failure TTL.
+    # MLflow is already cached in `registry`; only validators here, so outages aren't pinned longer.
     return cache.json_response(
         request, "model_info", _settings_key(), 0, _model_info, cache.PUBLIC_SHORT
     )

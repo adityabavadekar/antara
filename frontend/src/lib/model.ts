@@ -5,8 +5,7 @@ export function servingVersion(info: ModelInfo): ModelVersion | null {
   return (info.versions ?? []).find((v) => v.aliases?.includes(info.alias)) ?? null;
 }
 
-/** A version waiting on approval: one holding a challenger-style alias but not the serving
- *  alias. The promotion flow (promote-model.yaml) assigns `challenger` before approval. */
+/** promote-model.yaml assigns `challenger` before approval. */
 export function challengerVersion(info: ModelInfo): { version: ModelVersion; alias: string } | null {
   for (const v of info.versions ?? []) {
     if (v.aliases?.includes(info.alias)) continue;
@@ -25,8 +24,7 @@ export type ScoreRow = {
   blend_l1_k: number | null;
 };
 
-/** Per sensor x gap test scores of the served model: the model card's `per_sensor` when the
- *  API provides it (contract v2), else the evaluation run that produced the served version. */
+/** The model card's `per_sensor` (v2), else the eval run that produced the served version. */
 export function perSensorScores(
   info: ModelInfo,
   runs: EvaluationRuns | null,

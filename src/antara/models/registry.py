@@ -1,9 +1,4 @@
-"""MLflow model lifecycle for the CLI: find training runs, register versions, load by alias.
-
-`antara.serving.registry` is the API's read-only, fail-soft view; this module is what the
-pipeline commands use, and it raises, because a DAG task must fail loudly when MLflow cannot
-answer rather than act on a guess.
-"""
+"""MLflow lifecycle for the CLI; unlike `antara.serving.registry` it raises so DAG tasks fail."""
 
 from __future__ import annotations
 
@@ -13,8 +8,7 @@ from typing import Any
 
 from antara.config import get_params, get_settings
 
-# Tag written by `RunLogger.log_setup`; baseline ("linear-blend"), EDA ("none") and evaluation
-# runs (no model tag) are excluded by requiring it.
+# Set by `RunLogger.log_setup`; requiring it excludes baseline, EDA and evaluation runs.
 TRAINING_MODEL_TAG = "GapUNet"
 CHECKPOINT_ARTIFACT = "checkpoint/champion.pt"
 EVALUATION_GROUP = "evaluation"
@@ -84,12 +78,7 @@ def register(
     run_id: str | None = None,
     allow_champion: bool = False,
 ) -> dict[str, Any]:
-    """Register a training run's logged model and point `alias` at it.
-
-    Re-registering a run that already has a version reuses that version, so an Airflow retry
-    does not mint duplicates. `champion` is refused unless `allow_champion`: promotion needs a
-    human (`promote.require_approval_tag`).
-    """
+    """Reuses the run's existing version on retry; `champion` is refused unless `allow_champion`."""
     import mlflow
 
     champion = champion_alias()

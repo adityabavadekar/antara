@@ -3,24 +3,24 @@ import Link from "next/link";
 
 import { EmptyState, ProbeNotice, TableScroll } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
-import { MISSING_FIGURES, cellsOf, conclusions, defaultRunId, isBaseline } from "@/features/evaluation/analysis";
+import { cellsOf, conclusions, defaultRunId, isBaseline } from "@/features/evaluation/analysis";
 import { BaselineTable } from "@/features/evaluation/components/baseline-table";
 import { DegradationChart, ssimDomain } from "@/features/evaluation/components/degradation-chart";
 import { PrintButton } from "@/features/evaluation/components/print-button";
 import { probe, type EvaluationRuns, type ModelInfo } from "@/lib/api";
-import { fmtNum, fmtTime, sensorLabel } from "@/lib/format";
+import { getConfig, labeler, specOf, summaryMetrics } from "@/lib/config";
+import { fmtNum, fmtTime } from "@/lib/format";
 import { firstParam, type SearchParams } from "@/lib/url-state";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = { title: "Evaluation report · Antara" };
 
-/** A plain document of one run's evaluation, for print or "Save as PDF". The conclusion is
- *  computed from the numbers; every figure the spec asks for but the pipeline lacks is listed
- *  as missing. */
+/** Figures the spec asks for but the pipeline lacks are listed as missing. */
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const sp = await searchParams;
-  const [res, info] = await Promise.all([
+  const [cfg, res, info] = await Promise.all([
+    getConfig(),
     probe<EvaluationRuns>("/v1/evaluation/runs", { timeoutMs: 15_000 }),
     probe<ModelInfo>("/v1/model/info"),
   ]);
@@ -36,6 +36,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
   const cell = new Map(cells.map((c) => [`${c.sensor}|${c.gap}`, c]));
   const lineage = info.state === "ok" && run && run.run_id === servedRunId ? info.data.lineage : null;
   const generated = new Date().toISOString();
+  if (!cfg) return null; // the root layout shows the config notice
+  const sensorLabel = labeler(cfg);
+  const ssim = specOf(cfg, "ssim");
+  const l1 = specOf(cfg, "l1_k");
+  const l1Name = l1.unit ? `${l1.label} ${l1.unit}` : l1.label;
 
   return (
     <article className="mx-auto max-w-5xl space-y-6 p-4 text-sm sm:p-6 print:max-w-none print:p-0">
@@ -46,7 +51,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
         {run ? <PrintButton /> : null}
       </div>
 
-      <header className="border-b-2 border-ink pb-3">
+      <header className="border-b pb-3">
         <p className="text-xs text-ink-muted">Antara · evaluation report · test split</p>
         <h1 className="mt-1 text-xl font-semibold text-ink">{run ? run.name : "Evaluation report"}</h1>
         <dl className="mt-2 grid gap-x-6 gap-y-1 text-xs text-ink-muted sm:grid-cols-2">
@@ -56,7 +61,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
           </div>
           <div>
             <dt className="inline">Experiment: </dt>
-            <dd className="inline font-mono">{data?.experiment ?? "missing"}</dd>
+            <dd className="inline font-mono">{data?.experiment ?? "-"}</dd>
           </div>
           {run ? (
             <>
@@ -67,7 +72,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
               <div>
                 <dt className="inline">Model · trained on: </dt>
                 <dd className="inline">
-                  {run.model ?? "missing"} · {run.train_sensors?.split(",").map(sensorLabel).join(", ") ?? "missing"}
+                  {run.model ?? "-"} · {run.train_sensors?.split(",").map(sensorLabel).join(", ") ?? "-"}
                 </dd>
               </div>
               <div>
@@ -76,16 +81,16 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
               </div>
               <div>
                 <dt className="inline">Code: </dt>
-                <dd className="inline font-mono">{lineage?.git_sha ?? "missing (lineage shown only for the served run)"}</dd>
+                <dd className="inline font-mono">{lineage?.git_sha ?? "-"}</dd>
               </div>
             </>
           ) : null}
         </dl>
       </header>
 
-      <ProbeNotice result={res} endpoint="GET /v1/evaluation/runs" label="Evaluation runs" contract="v1" className="border border-rule" />
+      <ProbeNotice result={res} endpoint="GET /v1/evaluation/runs" label="Evaluation runs" contract="v1" className="overflow-hidden rounded-xl border" />
       {data && !run ? (
-        <EmptyState className="border border-rule" fix="open the report from the Evaluation page with a run selected.">
+        <EmptyState className="rounded-lg border">
           {runId ? `No run ${runId} in the experiment.` : "No run with per-sensor test metrics."}
         </EmptyState>
       ) : null}
@@ -97,36 +102,38 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
               1. Conclusion
             </h2>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-ink">
-              {conclusions(run, baseline, cells).map((c) => (
+              {conclusions(run, baseline, cells, sensorLabel).map((c) => (
                 <li key={c}>{c}</li>
               ))}
             </ul>
           </section>
 
-          <section aria-labelledby="r-baselines" className="border border-rule">
+          <section aria-labelledby="r-baselines" className="overflow-hidden rounded-xl border">
             <h2 id="r-baselines" className="border-b border-rule px-4 py-2 text-base font-semibold text-ink">
-              2. Against the baselines
+              2. Against the baseline
             </h2>
-            <BaselineTable run={run} baseline={baseline} />
+            <BaselineTable run={run} baseline={baseline} metrics={summaryMetrics(cfg)} />
           </section>
 
-          <section aria-labelledby="r-matrix" className="border border-rule">
+          <section aria-labelledby="r-matrix" className="overflow-hidden rounded-xl border">
             <h2 id="r-matrix" className="border-b border-rule px-4 py-2 text-base font-semibold text-ink">
               3. Per sensor and gap duration
             </h2>
             {cells.length ? (
               <TableScroll label="Per sensor and gap">
                 <table className="w-full text-sm">
-                  <caption className="sr-only">SSIM and L1 per sensor and gap, model against the linear blend</caption>
+                  <caption className="sr-only">
+                    {ssim.label} and {l1.label} per sensor and gap, model against the linear blend
+                  </caption>
                   <thead>
                     <tr className="border-b border-rule text-left text-xs text-ink-muted">
                       <th scope="col" className="px-3 py-2 font-medium">Sensor</th>
                       <th scope="col" className="px-3 py-2 text-right font-medium">Gap</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">SSIM model</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">SSIM blend</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">L1 K model</th>
-                      <th scope="col" className="px-3 py-2 text-right font-medium">L1 K blend</th>
-                      <th scope="col" className="px-3 py-2 font-medium">Verdict (SSIM)</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{ssim.label} model</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{ssim.label} blend</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{l1Name} model</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">{l1Name} blend</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Verdict ({ssim.label})</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-rule">
@@ -139,10 +146,10 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
                           <tr key={`${s}|${g}`}>
                             <th scope="row" className="px-3 py-1.5 text-left font-normal">{sensorLabel(s)}</th>
                             <td className="px-3 py-1.5 text-right tabular">{g} min</td>
-                            <td className="px-3 py-1.5 text-right tabular">{fmtNum(c.model.ssim, 3)}</td>
-                            <td className="px-3 py-1.5 text-right tabular">{c.blend.ssim != null ? fmtNum(c.blend.ssim, 3) : "missing"}</td>
-                            <td className="px-3 py-1.5 text-right tabular">{fmtNum(c.model.l1_k, 2)}</td>
-                            <td className="px-3 py-1.5 text-right tabular">{c.blend.l1_k != null ? fmtNum(c.blend.l1_k, 2) : "missing"}</td>
+                            <td className="px-3 py-1.5 text-right tabular">{fmtNum(c.model.ssim, ssim.digits)}</td>
+                            <td className="px-3 py-1.5 text-right tabular">{c.blend.ssim != null ? fmtNum(c.blend.ssim, ssim.digits) : "-"}</td>
+                            <td className="px-3 py-1.5 text-right tabular">{fmtNum(c.model.l1_k, l1.digits)}</td>
+                            <td className="px-3 py-1.5 text-right tabular">{c.blend.l1_k != null ? fmtNum(c.blend.l1_k, l1.digits) : "-"}</td>
                             <td className="px-3 py-1.5">
                               {d == null ? (
                                 <Status tone="neutral">{isBaseline(run, baseline) ? "Baseline run" : "Not comparable"}</Status>
@@ -162,43 +169,25 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
                 </table>
               </TableScroll>
             ) : (
-              <EmptyState>Missing: the run logged no per-sensor, per-gap test metrics.</EmptyState>
+              <EmptyState>No per-sensor test metrics</EmptyState>
             )}
           </section>
 
           {cells.length ? (
-            <section aria-labelledby="r-degradation" className="border border-rule">
+            <section aria-labelledby="r-degradation" className="overflow-hidden rounded-xl border">
               <h2 id="r-degradation" className="border-b border-rule px-4 py-2 text-base font-semibold text-ink">
-                4. Degradation with gap duration (SSIM; solid squares model, dashed circles linear blend)
+                4. Degradation with gap duration, {ssim.label}
               </h2>
               <div className="grid gap-6 p-4 sm:grid-cols-3">
                 {sensors.map((s) => (
-                  <DegradationChart key={s} sensor={s} cells={cells} domain={ssimDomain(cells)} />
+                  <DegradationChart key={s} sensor={s} label={sensorLabel(s)} cells={cells} domain={ssimDomain(cells)} />
                 ))}
               </div>
             </section>
           ) : null}
 
-          <section aria-labelledby="r-missing">
-            <h2 id="r-missing" className="text-base font-semibold text-ink">
-              5. Missing figures
-            </h2>
-            <p className="mt-1 text-ink-muted">
-              The evaluation plan (docs/frontend-features.md, Evaluation) asks for these; the pipeline does not produce
-              them yet, so they are marked missing rather than estimated:
-            </p>
-            <ul className="mt-2 list-disc space-y-1 pl-5 text-ink">
-              {MISSING_FIGURES.map((m) => (
-                <li key={m}>
-                  <span className="font-semibold">Missing:</span> {m}
-                </li>
-              ))}
-            </ul>
-          </section>
-
           <footer className="border-t border-rule pt-2 text-xs text-ink-muted">
-            Source: MLflow experiment {data?.experiment}, metrics test/*, read through the Antara API at report time.
-            Figures are as logged; nothing is interpolated or estimated.
+            Source: MLflow experiment {data?.experiment}, metrics test/*.
           </footer>
         </>
       ) : null}

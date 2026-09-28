@@ -1,8 +1,4 @@
-"""Training losses on [0, 1]-normalized brightness temperature.
-
-Everything is computed in float32 because autocast hands back fp16 predictions, and SSIM's
-variance terms lose too much precision in half.
-"""
+"""Training losses on normalized BT, in float32: SSIM variance loses too much precision in fp16."""
 
 from __future__ import annotations
 
@@ -16,11 +12,7 @@ _C2 = 0.03**2
 
 
 def ssim_map(pred: Tensor, gt: Tensor) -> Tensor:
-    """Per-pixel SSIM, equivalent to skimage's `structural_similarity` defaults at data_range=1.
-
-    7x7 uniform window with sample-covariance correction; the map covers only valid positions,
-    which is what skimage averages over after cropping its border.
-    """
+    """Per-pixel SSIM matching skimage's `structural_similarity` defaults at data_range=1."""
     pred, gt = pred.float(), gt.float()
     n = _WIN * _WIN
     k = torch.full((1, 1, _WIN, _WIN), 1.0 / n, device=pred.device, dtype=torch.float32)

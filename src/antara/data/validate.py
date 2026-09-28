@@ -33,11 +33,7 @@ def check_bt_range(bt: np.ndarray, vmin: float, vmax: float) -> CheckResult:
 
 
 def check_nan_scanlines(bt: np.ndarray, max_fraction: float) -> CheckResult:
-    """Row-structured NaN is a transmission gap. Off-disk NaN is expected, not a fault.
-
-    Only all-NaN rows *between* the first and last rows holding data count: the rows above and
-    below the disk are off-disk by geometry.
-    """
+    """Interior all-NaN rows are a transmission gap; rows above and below the disk are expected."""
     values = np.asarray(bt)
     if values.ndim != 2:
         return CheckResult(False, f"expected a 2D frame, got shape {values.shape}")
@@ -76,11 +72,7 @@ def _minutes(timestamps: list) -> np.ndarray:
 
 
 def check_cadence(timestamps: list, nominal_min: float, tolerance_min: float) -> CheckResult:
-    """Spacing within tolerance; drift breaks the triplet assumption.
-
-    Missing granules (a spacing near a whole multiple of the cadence) and off-grid spacings are
-    counted separately, since the first costs triplets and the second breaks them.
-    """
+    """Spacing within tolerance; missing granules and off-grid spacings are counted separately."""
     spacing = _minutes(timestamps)
     if spacing.size == 0:
         return CheckResult(True)
@@ -102,10 +94,7 @@ def check_cadence(timestamps: list, nominal_min: float, tolerance_min: float) ->
 
 
 def check_distinct(t0: np.ndarray, t1: np.ndarray, t2: np.ndarray, min_mad: float) -> CheckResult:
-    """Reject near-identical frames: a duplicated file or a featureless crop.
-
-    Both teach the model to copy its input, and both pass every per-frame check.
-    """
+    """Reject near-identical frames: they teach the model to copy and pass every per-frame check."""
     for name, a, b in (("t0/t1", t0, t1), ("t1/t2", t1, t2)):
         diff = np.abs(np.asarray(a, dtype=np.float64) - np.asarray(b, dtype=np.float64))
         diff = diff[np.isfinite(diff)]
@@ -116,11 +105,7 @@ def check_distinct(t0: np.ndarray, t1: np.ndarray, t2: np.ndarray, min_mad: floa
 
 
 def sweep_archive(root: Path, blocklist_path: Path) -> list[Path]:
-    """Force a full read of every stored frame to provoke decompression errors.
-
-    A file can write cleanly and fail to decompress later. Failures go to a blocklist.
-    Frames are read one at a time, so memory stays at one full disk.
-    """
+    """Read every stored frame, one at a time, to surface decompression errors into a blocklist."""
     from antara.data.ingest import load_frame
     from antara.data.types import STORE_SUFFIX
 

@@ -1,14 +1,21 @@
-import { sensorLabel } from "@/lib/format";
 import type { Cell } from "@/features/evaluation/analysis";
 
 const W = 300;
 const H = 190;
 const M = { top: 16, right: 44, bottom: 32, left: 44 };
 
-/** SSIM against gap duration for one sensor: the model as a solid line with square markers,
- *  the linear blend dashed with round markers, so the two read apart without colour. Small
- *  multiples share one y-domain (`domain`) so slopes compare across sensors. */
-export function DegradationChart({ sensor, cells, domain }: { sensor: string; cells: Cell[]; domain: [number, number] }) {
+/** Model solid with squares, blend dashed with circles, so the two read apart without colour. */
+export function DegradationChart({
+  sensor,
+  label,
+  cells,
+  domain,
+}: {
+  sensor: string;
+  label: string;
+  cells: Cell[];
+  domain: [number, number];
+}) {
   const pts = cells.filter((c) => c.sensor === sensor).sort((a, b) => a.gap - b.gap);
   const gaps = pts.map((p) => p.gap);
   const [y0, y1] = domain;
@@ -42,8 +49,8 @@ export function DegradationChart({ sensor, cells, domain }: { sensor: string; ce
 
   return (
     <figure className="min-w-0">
-      <figcaption className="text-xs text-ink">{sensorLabel(sensor)}</figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${sensorLabel(sensor)} SSIM by gap duration. ${summary}`} className="mt-1 h-auto w-full">
+      <figcaption className="text-xs text-ink">{label}</figcaption>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} SSIM by gap duration. ${summary}`} className="mt-1 h-auto w-full">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={M.left} x2={W - M.right} y1={y(t)} y2={y(t)} className="stroke-rule" strokeWidth={1} />

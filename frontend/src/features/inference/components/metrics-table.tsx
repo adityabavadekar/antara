@@ -2,36 +2,22 @@ import { ArrowDown, ArrowUp, CircleCheck } from "lucide-react";
 
 import { Unavailable } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
+import { useConfig } from "@/components/config-provider";
 import type { MetricsV2 } from "@/lib/api-workspace";
 import { fmtNum } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-type Row = {
-  label: string;
-  unit: string;
-  digits: number;
-  higher: boolean;
-  /** v2 metrics are absent on an older API; the row then says so instead of showing "-". */
-  v2: boolean;
-  get: (m: MetricsV2) => number | null | undefined;
-};
-
-const ROWS: Row[] = [
-  { label: "SSIM", unit: "", digits: 3, higher: true, v2: false, get: (m) => m.ssim },
-  { label: "PSNR", unit: "dB", digits: 2, higher: true, v2: false, get: (m) => m.psnr },
-  { label: "MAE", unit: "K", digits: 2, higher: false, v2: false, get: (m) => m.mae_k ?? m.l1_k },
-  { label: "MSE", unit: "K²", digits: 2, higher: false, v2: true, get: (m) => m.mse_k2 },
-  { label: "RMSE", unit: "K", digits: 2, higher: false, v2: false, get: (m) => m.rmse_k },
-  { label: "Dice at 240 K", unit: "", digits: 3, higher: true, v2: true, get: (m) => m.dice_240k },
-  { label: "Centroid shift", unit: "px", digits: 1, higher: false, v2: true, get: (m) => m.centroid_shift_px },
-  { label: "Max error", unit: "K", digits: 2, higher: false, v2: false, get: (m) => m.max_error_k },
-];
-
+// Scores from an API without the v2 keys lack these; their rows then say so instead of "-".
 const isV2 = (m: MetricsV2 | null) => m !== null && "mse_k2" in m;
 
-/** Model against the linear blend on the same crop. The better value in each row carries an
- *  icon, the word "better" and weight as well as colour, so it reads without colour. */
+function valueOf(m: MetricsV2, key: string): number | null {
+  const v = (m as Record<string, unknown>)[key];
+  return typeof v === "number" ? v : null;
+}
+
+/** The better value carries an icon and the word "better", not only colour. */
 export function MetricsTable({ model, blend }: { model: MetricsV2 | null; blend: MetricsV2 | null }) {
+  const { metrics } = useConfig();
   if (!model && !blend) {
     return (
       <Unavailable>
@@ -44,15 +30,17 @@ export function MetricsTable({ model, blend }: { model: MetricsV2 | null; blend:
   let modelWins = 0;
   let compared = 0;
 
-  const rows = ROWS.map((r) => {
-    const m = model ? (r.get(model) ?? null) : null;
-    const b = blend ? (r.get(blend) ?? null) : null;
-    const winner = m === null || b === null || m === b ? null : (r.higher ? m > b : m < b) ? "model" : "blend";
+  const rows = metrics.map((r) => {
+    const m = model ? valueOf(model, r.key) : null;
+    const b = blend ? valueOf(blend, r.key) : null;
+    const higher = r.higher_is_better;
+    const winner = m === null || b === null || m === b ? null : (higher ? m > b : m < b) ? "model" : "blend";
     if (winner) {
       compared++;
       if (winner === "model") modelWins++;
     }
-    const missing = r.v2 && !v2;
+    const present = [model, blend].some((x) => x !== null && r.key in x);
+    const missing = !present && !v2;
     return { r, m, b, winner, missing };
   });
 
@@ -79,9 +67,10 @@ export function MetricsTable({ model, blend }: { model: MetricsV2 | null; blend:
           </thead>
           <tbody className="divide-y divide-rule">
             {rows.map(({ r, m, b, winner, missing }) => {
-              const Dir = r.higher ? ArrowUp : ArrowDown;
+              const higher = r.higher_is_better;
+              const Dir = higher ? ArrowUp : ArrowDown;
               return (
-                <tr key={r.label}>
+                <tr key={r.key}>
                   <th scope="row" className="px-3 py-1.5 text-left font-normal text-ink">
                     <span className="whitespace-nowrap">
                       {r.label}
@@ -89,15 +78,15 @@ export function MetricsTable({ model, blend }: { model: MetricsV2 | null; blend:
                     </span>
                     <span
                       className="ml-1 inline-flex items-center text-ink-muted"
-                      title={r.higher ? "Higher is better" : "Lower is better"}
+                      title={higher ? "Higher is better" : "Lower is better"}
                     >
                       <Dir aria-hidden className="size-3" />
-                      <span className="sr-only">{r.higher ? ", higher is better" : ", lower is better"}</span>
+                      <span className="sr-only">{higher ? ", higher is better" : ", lower is better"}</span>
                     </span>
                   </th>
                   {missing ? (
                     <td colSpan={2} className="px-3 py-1.5 text-right text-xs text-ink-muted">
-                      Needs API update
+                      Needs API v2
                     </td>
                   ) : (
                     <>
@@ -111,12 +100,6 @@ export function MetricsTable({ model, blend }: { model: MetricsV2 | null; blend:
           </tbody>
         </table>
       </div>
-      <p className="border-t border-rule px-3 py-2 text-xs text-ink-muted">
-        Arrows give the better direction. The better value per row is bold with a check and the
-        word &ldquo;better&rdquo;. A dash is a value the API could not compute (for centroid shift:
-        no pixels colder than 240 K).
-        {!v2 ? " MSE, Dice and centroid shift arrive with the v2 API." : ""}
-      </p>
     </div>
   );
 }

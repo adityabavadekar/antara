@@ -1,5 +1,3 @@
-"""Tests for training checkpoints and MLflow run logging, against a throwaway sqlite store."""
-
 from __future__ import annotations
 
 import logging

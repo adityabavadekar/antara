@@ -1,10 +1,11 @@
 import { Panel, Row, Rows, TableScroll, Unavailable } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
 import { api, errorMessage, type MonitoringStatus } from "@/lib/api";
-import { fmtInt, fmtNum, fmtTime, sensorLabel } from "@/lib/format";
+import { getSensorLabel } from "@/lib/config";
+import { fmtInt, fmtNum, fmtTime } from "@/lib/format";
 
-/** Served traffic, drift per sensor, and whether the retrain gate would fire, with its reason. */
-export async function MonitoringCard() {
+export async function MonitoringCard({ className }: { className?: string }) {
+  const sensorLabel = await getSensorLabel();
   let status: MonitoringStatus | null = null;
   let error: string | null = null;
   try {
@@ -16,7 +17,8 @@ export async function MonitoringCard() {
   const retrain = status?.retrain ?? null;
 
   return (
-    <Panel title="Drift per sensor and retrain decision" id="overview-monitoring" className="lg:col-span-3">
+    <Panel title="Drift and retraining" id="overview-monitoring"
+      className={className}>
       {error || !status ? (
         <Unavailable>Monitoring status unavailable: {error ?? "no response"}</Unavailable>
       ) : status.available === false && !status.sensors?.length ? (
@@ -25,13 +27,12 @@ export async function MonitoringCard() {
         <>
         {status.available === false ? (
           <Unavailable className="border-b border-rule">
-            Drift references unavailable: {status.reason ?? "no frame index"}. Traffic and the retrain
-            decision are still shown.
+            Drift reference unavailable{status.reason ? `: ${status.reason}` : ""}
           </Unavailable>
         ) : null}
-        <div className="grid lg:grid-cols-[3fr_2fr] lg:divide-x lg:divide-rule">
+        <div className="grid lg:grid-cols-[3fr_2fr] lg:divide-x">
           <TableScroll label="Per-sensor monitoring">
-            <table className="w-full text-sm">
+            <table className="w-full border-t text-sm">
               <caption className="sr-only">Requests and drift per sensor</caption>
               <thead>
                 <tr className="border-b border-rule text-left text-xs text-ink-muted">
@@ -85,7 +86,7 @@ export async function MonitoringCard() {
           </TableScroll>
 
           <div className="border-t border-rule lg:border-t-0">
-            <h3 className="flex flex-wrap items-center justify-between gap-2 border-b border-rule px-4 py-2.5 text-sm text-ink">
+            <h3 className="flex flex-wrap items-center justify-between gap-2 border-t border-b px-4 py-2.5 text-sm font-medium">
               Retrain decision
               {retrain ? (
                 <Status tone={retrain.trigger ? "bad" : "good"}>

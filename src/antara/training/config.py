@@ -1,8 +1,4 @@
-"""One frozen config per training run, built from `params.yaml` plus CLI overrides.
-
-Everything a run depends on lives here, and `as_params()` is what gets logged to MLflow, so the
-logged parameters are the values that ran rather than a hand-written copy of them.
-"""
+"""Frozen per-run training config from `params.yaml` plus CLI overrides."""
 
 from __future__ import annotations
 

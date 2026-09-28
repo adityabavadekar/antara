@@ -1,14 +1,19 @@
-import { sensorLabel } from "@/lib/format";
-
 export type GapBar = { gap: number; model: number | null; blend: number | null };
 
 const W = 300;
 const H = 180;
 const M = { top: 20, right: 8, bottom: 30, left: 40 };
 
-/** L1 error by gap duration for one sensor, model beside blend. Small multiples share one
- *  y-scale (`max`) so sensors compare by bar height directly. */
-export function GapBarChart({ sensor, bars, max }: { sensor: string; bars: GapBar[]; max: number }) {
+/** Small multiples share one y-scale (`max`) so bar heights compare across sensors. */
+export function GapBarChart({
+  label,
+  bars,
+  max,
+}: {
+  label: string;
+  bars: GapBar[];
+  max: number;
+}) {
   const iw = W - M.left - M.right;
   const ih = H - M.top - M.bottom;
   const band = iw / Math.max(1, bars.length);
@@ -22,8 +27,8 @@ export function GapBarChart({ sensor, bars, max }: { sensor: string; bars: GapBa
 
   return (
     <figure className="min-w-0">
-      <figcaption className="text-xs text-ink">{sensorLabel(sensor)}</figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${sensorLabel(sensor)} L1 error in kelvin by gap. ${summary}`} className="mt-1 h-auto w-full">
+      <figcaption className="text-xs text-ink">{label}</figcaption>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} L1 error in kelvin by gap. ${summary}`} className="mt-1 h-auto w-full">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={M.left} x2={W - M.right} y1={y(t)} y2={y(t)} className="stroke-rule" strokeWidth={1} />

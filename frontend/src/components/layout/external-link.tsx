@@ -2,8 +2,7 @@ import { ExternalLink as ExternalIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-/** A link out to an operator tool. When the URL is not configured it renders as plain text
- *  with the reason, so a missing link is visible rather than silently absent. */
+/** Unconfigured links render as plain text with the reason, so the gap is visible. */
 export function ExternalLink({
   href,
   children,
@@ -12,7 +11,7 @@ export function ExternalLink({
 }: {
   href: string | null | undefined;
   children: React.ReactNode;
-  /** Shown when href is empty, e.g. "set ANTARA_MLFLOW_PUBLIC_URL". */
+  /** Tooltip when href is empty, e.g. "Not configured". */
   missing?: string;
   className?: string;
 }) {
@@ -20,7 +19,6 @@ export function ExternalLink({
     return (
       <span className={cn("text-ink-muted", className)} title={missing}>
         {children}
-        {missing ? <span className="text-xs"> (not linked: {missing})</span> : null}
       </span>
     );
   }

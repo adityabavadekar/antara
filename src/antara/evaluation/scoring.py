@@ -1,9 +1,4 @@
-"""Score a model on a fixed split, and compare two registered versions per sensor and gap.
-
-Evaluation reuses the training code path (`FrameCache`, `TripletIndex`, `fixed_eval_set`,
-`metrics.evaluate`) with the seeds `fit()` uses, so an `eval-*` run scores the same crops a
-training run's `test/` metrics were computed on, as long as the cache has not changed.
-"""
+"""Score a model on a fixed split (the crops `fit()` tested) and compare registered versions."""
 
 from __future__ import annotations
 
@@ -46,9 +41,6 @@ def score_split(model: Any, cfg: Any, split: str, device: Any) -> dict[str, Any]
         "baseline": evaluate(None, sets, device, cfg, losses),
         "crops": {f"{s}_gap{g}": len(c) for (s, g), c in sets.items()},
     }
-
-
-# --------------------------------------------------------------------------- compare
 
 
 @dataclass
@@ -120,9 +112,7 @@ def compare_sides(
     require_no_sensor_regression: bool = True,
     min_value: float | None = None,
 ) -> dict[str, Any]:
-    """Per key, per sensor and mean deltas (challenger - champion, sign-adjusted so > 0 is
-    better), the regressions, and whether the challenger is better overall.
-    """
+    """Per-key deltas (challenger - champion, > 0 is better), regressions, and overall verdict."""
     sign = -1.0 if metric in LOWER_IS_BETTER else 1.0
     keys = sorted(set(challenger.per_key) | set(champion.per_key))
     rows = []

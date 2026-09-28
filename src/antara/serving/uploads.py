@@ -1,13 +1,4 @@
-"""Reading user-uploaded brightness-temperature files for the inspect and upload endpoints.
-
-Accepted: `.h5`/`.hdf5` (Antara stored frames via `load_frame`, else the best 2-D dataset),
-`.nc` (the first 2-D float variable, preferring one named like brightness_temperature/bt/tir*),
-`.npz` (key `matrix`, else the first 2-D array) and `.npy`. Uploads are copied to a temp file
-under a byte cap, parsed, and the temp file removed.
-
-Masking follows the corpus: values outside the physical envelope become NaN, and for INSAT
-the calibration LUT's exact 180 K floor (off-disk space) does too.
-"""
+"""Parse uploaded BT files (.h5/.nc/.npz/.npy) into a field masked the way the corpus is."""
 
 from __future__ import annotations
 
@@ -89,9 +80,6 @@ def _iso(t: datetime | None) -> str | None:
     return t.isoformat().replace("+00:00", "Z")
 
 
-# --------------------------------------------------------------------------- temp file
-
-
 @contextmanager
 def spooled_to_disk(
     stream: IO[bytes], filename: str, max_bytes: int | None = None
@@ -116,9 +104,6 @@ def spooled_to_disk(
         yield path
     finally:
         path.unlink(missing_ok=True)
-
-
-# --------------------------------------------------------------------------- guesses
 
 
 def detect_format(path: Path, filename: str) -> str:
@@ -193,9 +178,6 @@ def guess_sensor(names: list[str], shape: tuple[int, ...] | None = None) -> str 
     return None
 
 
-# --------------------------------------------------------------------------- readers
-
-
 def _check_shape(shape: tuple[int, ...], what: str) -> None:
     if len(shape) != 2:
         raise UploadError(f"{what} is not 2-D (shape {list(shape)})")
@@ -219,7 +201,8 @@ def _is_numeric(dtype: np.dtype) -> bool:
 
 def _read_npy(path: Path) -> tuple[np.ndarray, str, str]:
     try:
-        arr = np.load(path, mmap_mode="r", allow_pickle=False)
+        # Read fully, not memory-mapped: an open map locks the temp file on Windows.
+        arr = np.load(path, allow_pickle=False)
     except Exception as exc:
         raise UploadError(f"not a readable .npy array: {exc}") from exc
     _check_shape(_squeeze_shape(arr.shape), "the array")
@@ -357,9 +340,6 @@ def _read_nc(path: Path) -> tuple[np.ndarray, str, str, datetime | None, str | N
                 when = None
         sensor = getattr(ds, "sensor", None)
         return arr, str(var.dtype), name, when, str(sensor) if sensor else None
-
-
-# --------------------------------------------------------------------------- mask + parse
 
 
 def mask_bt(arr: np.ndarray, sensor: str | None) -> tuple[np.ndarray, bool]:

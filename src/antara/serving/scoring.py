@@ -1,9 +1,4 @@
-"""Per-request quality metrics of a synthesized frame against its truth, in Kelvin.
-
-The SSIM map and cold-cloud Dice reuse the training definitions (`antara.training.losses.ssim_map`,
-`antara.training.metrics.dice`), so the numbers the UI shows are the ones MLflow logs. Pixels
-where either field is NaN (off-disk space, missing data) are excluded everywhere.
-"""
+"""Per-request metrics in Kelvin, reusing the training SSIM and Dice so the UI matches MLflow."""
 
 from __future__ import annotations
 
@@ -53,11 +48,7 @@ def cold_centroid(
 def centroid_shift_px(
     pred: np.ndarray, truth: np.ndarray, threshold_k: float = CLOUD_THRESHOLD_K
 ) -> float | None:
-    """Distance in pixels between the cold-cloud centroids of prediction and truth.
-
-    Both are taken over the jointly valid pixels, so a NaN region in one field does not move the
-    other's centroid. None when either has no cold pixels.
-    """
+    """Cold-cloud centroid distance over jointly valid pixels; None if either has no cold pixels."""
     mask = np.isfinite(pred) & np.isfinite(truth)
     cp = cold_centroid(np.where(mask, pred, np.nan), threshold_k)
     ct = cold_centroid(np.where(mask, truth, np.nan), threshold_k)

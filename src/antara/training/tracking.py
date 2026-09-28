@@ -1,9 +1,4 @@
-"""MLflow logging for training runs, behind one class so the loop never imports mlflow.
-
-Per-step and per-epoch logging retries and then gives up with a warning: a flaky tunnel to the
-tracking server must not kill a multi-hour GPU run. Setup, test and model logging raise, since a
-run missing its lineage or its model is not worth finishing silently.
-"""
+"""MLflow logging; per-step logging retries then warns, setup and model logging raise."""
 
 from __future__ import annotations
 
@@ -68,12 +63,7 @@ def _log_params(params: dict[str, object]) -> None:
 
 
 def _log_inputs(tables: dict[str, pd.DataFrame], url_template: str) -> None:
-    """One input per sensor and split, each pointing at that sensor's published dataset.
-
-    A mixed-sensor table can only name one source, which made the lineage point at no dataset in
-    particular. The frames digest hashes every timestamp a split uses, so a changed corpus shows up
-    as a different digest even when the dataset URL is the same.
-    """
+    """One input per sensor and split; the digest hashes every timestamp the split uses."""
     for split, df in tables.items():
         for sensor, part in df.groupby("sensor", sort=True):
             stamps = sorted(set(part["t0"]) | set(part["t1"]) | set(part["t2"]))
@@ -91,12 +81,7 @@ def _log_inputs(tables: dict[str, pd.DataFrame], url_template: str) -> None:
 
 
 class RunLogger:
-    """Thin wrapper so the training loop never calls mlflow directly.
-
-    Used as a context manager, `__enter__` does not start a run: the caller calls `start()` inside
-    the block, because only it knows whether to resume. `__exit__` ends whatever run is active,
-    marking it KILLED on Ctrl-C, FAILED on any other exception, FINISHED otherwise.
-    """
+    """Call `start()` inside the block; `__exit__` ends the run KILLED, FAILED or FINISHED."""
 
     def __init__(self, cfg: TrainConfig) -> None:
         self.cfg = cfg

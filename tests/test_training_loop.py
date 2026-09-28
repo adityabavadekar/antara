@@ -1,5 +1,4 @@
-"""End-to-end training on a synthetic cache: a run killed mid-epoch resumes into the same
-MLflow run without repeating metrics, and its checkpoint serves through the real pipeline."""
+"""A killed run resumes into the same MLflow run, and its checkpoint serves."""
 
 from __future__ import annotations
 

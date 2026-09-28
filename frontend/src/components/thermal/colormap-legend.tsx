@@ -1,28 +1,22 @@
+"use client";
+
+import { useConfig } from "@/components/config-provider";
 import {
-  BT_MAX_K,
-  BT_MIN_K,
-  ERR_MAX_K,
-  ERROR_GRADIENT,
-  SSIM_GRADIENT,
-  btGradient,
+  btStops,
+  cssGradient,
+  errorStops,
   kelvinToCelsius,
+  reverse,
   type ColormapName,
 } from "@/components/thermal/colormap";
 
-const BT_TICKS = [180, 210, 240, 273.15, 300, 330];
-const ERR_TICKS = [0, 5, 10, 15];
 const SSIM_TICKS = [0, 0.25, 0.5, 0.75, 1];
 
-/** Physical regimes along the BT axis, so a colour reads as a cloud type. */
-const BT_ZONES: { from: number; to: number; label: string }[] = [
-  { from: 180, to: 210, label: "Severe cores" },
-  { from: 210, to: 240, label: "Deep convection, cirrus" },
-  { from: 240, to: 273.15, label: "Mid / low cloud" },
-  { from: 273.15, to: 330, label: "Ocean, land surface" },
-];
+function evenTicks(lo: number, hi: number, n = 4): number[] {
+  return Array.from({ length: n }, (_, i) => lo + ((hi - lo) * i) / (n - 1));
+}
 
-/** Legend bar for a colormap. Gradients are allowed here only: they encode data, they are
- *  not decoration. */
+/** Gradients are allowed here only: they encode data. */
 export function ColormapLegend({
   kind,
   colormap = "thermal",
@@ -34,8 +28,10 @@ export function ColormapLegend({
   vmin?: number;
   vmax?: number;
 }) {
-  const lo = kind === "ssim" ? 0 : (vmin ?? (kind === "bt" ? BT_MIN_K : 0));
-  const hi = kind === "ssim" ? 1 : (vmax ?? (kind === "bt" ? BT_MAX_K : ERR_MAX_K));
+  const cfg = useConfig();
+  const range = kind === "bt" ? cfg.bt_display_k : cfg.error_display_k;
+  const lo = kind === "ssim" ? 0 : (vmin ?? range[0]);
+  const hi = kind === "ssim" ? 1 : (vmax ?? range[1]);
   const unit = kind === "ssim" ? "" : " K";
   const pos = (k: number) => `${((k - lo) / (hi - lo || 1)) * 100}%`;
   const title =
@@ -45,9 +41,13 @@ export function ColormapLegend({
       ? ["coldest cloud tops", "warm surface"]
       : kind === "ssim"
         ? ["no structural match, bright", "identical structure, dark"]
-        : ["exact", "15 K or more"];
-  const ticks = (kind === "bt" ? BT_TICKS : kind === "ssim" ? SSIM_TICKS : ERR_TICKS).filter((t) => t >= lo && t <= hi);
-  const gradient = kind === "bt" ? btGradient(colormap) : kind === "ssim" ? SSIM_GRADIENT : ERROR_GRADIENT;
+        : ["exact", `${hi} K or more`];
+  const ticks = (kind === "bt" ? cfg.legend_ticks_k : kind === "ssim" ? SSIM_TICKS : evenTicks(lo, hi)).filter(
+    (t) => t >= lo && t <= hi,
+  );
+  const gradient = cssGradient(
+    kind === "bt" ? btStops(cfg, colormap) : kind === "ssim" ? reverse(errorStops(cfg)) : errorStops(cfg),
+  );
 
   return (
     <figure className="min-w-0 text-xs text-ink-muted">
@@ -80,11 +80,11 @@ export function ColormapLegend({
       </div>
       {kind === "bt" ? (
         <div aria-hidden className="relative mt-1 hidden h-4 border-t border-rule sm:block">
-          {BT_ZONES.filter((z) => z.from >= lo && z.to <= hi).map((z) => (
+          {cfg.legend_zones_k.filter((z) => z.from_k >= lo && z.to_k <= hi).map((z) => (
             <span
               key={z.label}
               className="absolute top-0.5 truncate text-center text-xs"
-              style={{ left: pos(z.from), width: `calc(${pos(z.to)} - ${pos(z.from)})` }}
+              style={{ left: pos(z.from_k), width: `calc(${pos(z.to_k)} - ${pos(z.from_k)})` }}
             >
               {z.label}
             </span>
