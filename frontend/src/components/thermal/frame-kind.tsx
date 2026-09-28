@@ -10,7 +10,7 @@ export function FrameKind({ kind, className }: { kind: "native" | "interpolated"
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 border bg-surface px-1.5 py-0.5 text-[11px] leading-none font-medium whitespace-nowrap",
+        "inline-flex items-center gap-1 border bg-surface px-1.5 py-0.5 text-xs leading-none font-medium whitespace-nowrap",
         native ? "border-primary text-primary" : "border-dashed border-chart-2 text-ink",
         className,
       )}

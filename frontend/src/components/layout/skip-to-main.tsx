@@ -1,5 +1,5 @@
 /** First focusable element in the DOM, so keyboard users reach content without
- *  traversing the sidebar. */
+ *  traversing the header, nav and status line. */
 export function SkipToMain() {
   return (
     <a

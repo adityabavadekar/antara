@@ -16,7 +16,7 @@ export async function MonitoringCard() {
   const retrain = status?.retrain ?? null;
 
   return (
-    <Panel title="Monitoring" id="overview-monitoring" className="lg:col-span-2">
+    <Panel title="Drift per sensor and retrain decision" id="overview-monitoring" className="lg:col-span-3">
       {error || !status ? (
         <Unavailable>Monitoring status unavailable: {error ?? "no response"}</Unavailable>
       ) : status.available === false && !status.sensors?.length ? (

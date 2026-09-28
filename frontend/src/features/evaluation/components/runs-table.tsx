@@ -1,6 +1,7 @@
+import { ExternalLink } from "@/components/layout/external-link";
 import { Status } from "@/components/layout/status";
 import { TableScroll } from "@/components/layout/panel";
-import type { EvalRun } from "@/lib/api";
+import { mlflowRunLink, type EvalRun } from "@/lib/api";
 import { fmtNum, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -9,7 +10,17 @@ const td = "px-3 py-2 whitespace-nowrap";
 
 /** Every finished run on the test split, best SSIM first, with the linear-blend baseline
  *  kept in the ranking as the reference a model has to beat. */
-export function RunsTable({ runs, baselineId }: { runs: EvalRun[]; baselineId: string | null }) {
+export function RunsTable({
+  runs,
+  baselineId,
+  servedRunId = null,
+  mlflow = null,
+}: {
+  runs: EvalRun[];
+  baselineId: string | null;
+  servedRunId?: string | null;
+  mlflow?: string | null;
+}) {
   const best = runs.find((r) => r.run_id !== baselineId && r.test.ssim_mean != null)?.run_id ?? null;
   return (
     <TableScroll label="Run comparison">
@@ -35,12 +46,19 @@ export function RunsTable({ runs, baselineId }: { runs: EvalRun[]; baselineId: s
                 <th scope="row" className={`${td} text-left align-top font-normal`}>
                   <div className="w-64 whitespace-normal sm:w-80">
                     <span className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs break-all text-ink">{r.name}</span>
+                      {mlflow ? (
+                        <ExternalLink href={mlflowRunLink(mlflow, r.run_id)} className="font-mono text-xs break-all">
+                          {r.name}
+                        </ExternalLink>
+                      ) : (
+                        <span className="font-mono text-xs break-all text-ink">{r.name}</span>
+                      )}
+                      {r.run_id === servedRunId ? <Status tone="good">Serving</Status> : null}
                       {isBase ? <Status tone="neutral">Reference baseline</Status> : null}
                       {r.run_id === best ? <Status tone="good">Best SSIM</Status> : null}
                     </span>
                     {r.note ? <span className="mt-0.5 block text-xs text-ink-muted">{r.note}</span> : null}
-                    <span className="mt-0.5 block font-mono text-[11px] text-ink-muted">
+                    <span className="mt-0.5 block font-mono text-xs text-ink-muted">
                       {r.model ?? "-"} · {fmtTime(r.start_time)}
                     </span>
                   </div>

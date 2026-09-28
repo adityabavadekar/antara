@@ -3,8 +3,8 @@ import { sensorLabel } from "@/lib/format";
 export type GapBar = { gap: number; model: number | null; blend: number | null };
 
 const W = 300;
-const H = 170;
-const M = { top: 18, right: 8, bottom: 28, left: 34 };
+const H = 180;
+const M = { top: 20, right: 8, bottom: 30, left: 40 };
 
 /** L1 error by gap duration for one sensor, model beside blend. Small multiples share one
  *  y-scale (`max`) so sensors compare by bar height directly. */
@@ -27,7 +27,7 @@ export function GapBarChart({ sensor, bars, max }: { sensor: string; bars: GapBa
         {ticks.map((t) => (
           <g key={t}>
             <line x1={M.left} x2={W - M.right} y1={y(t)} y2={y(t)} className="stroke-rule" strokeWidth={1} />
-            <text x={M.left - 4} y={y(t)} dy="0.32em" textAnchor="end" className="fill-ink-muted text-[10px] tabular">
+            <text x={M.left - 4} y={y(t)} dy="0.32em" textAnchor="end" className="fill-ink-muted text-[12px] tabular">
               {t}
             </text>
           </g>
@@ -38,7 +38,7 @@ export function GapBarChart({ sensor, bars, max }: { sensor: string; bars: GapBa
             <g key={b.gap}>
               <Bar x={cx - bw - 1} w={bw} v={b.model} y={y} base={M.top + ih} cls="fill-chart-1" label={`Model, ${b.gap} min gap: ${fmt(b.model)}`} />
               <Bar x={cx + 1} w={bw} v={b.blend} y={y} base={M.top + ih} cls="fill-chart-4" label={`Linear blend, ${b.gap} min gap: ${fmt(b.blend)}`} />
-              <text x={cx} y={H - M.bottom + 14} textAnchor="middle" className="fill-ink-muted text-[10px]">
+              <text x={cx} y={H - M.bottom + 14} textAnchor="middle" className="fill-ink-muted text-[12px]">
                 {b.gap} min
               </text>
             </g>
@@ -69,7 +69,7 @@ function Bar({
 }) {
   if (v === null) {
     return (
-      <text x={x + w / 2} y={base - 4} textAnchor="middle" className="fill-ink-muted text-[9px]">
+      <text x={x + w / 2} y={base - 4} textAnchor="middle" className="fill-ink-muted text-[12px]">
         n/a
         <title>{label}</title>
       </text>
@@ -81,7 +81,7 @@ function Bar({
       <rect x={x} y={top} width={w} height={Math.max(0.5, base - top)} className={cls}>
         <title>{label}</title>
       </rect>
-      <text x={x + w / 2} y={top - 3} textAnchor="middle" className="fill-ink text-[9px] tabular">
+      <text x={x + w / 2} y={top - 3} textAnchor="middle" className="fill-ink text-[12px] tabular">
         {v.toFixed(1)}
       </text>
     </g>

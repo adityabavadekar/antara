@@ -1,40 +1,46 @@
-import Link from "next/link";
-
 import { PageHeader } from "@/components/layout/page-header";
+import { ActivityCard } from "@/features/overview/components/activity-card";
 import { HealthCard } from "@/features/overview/components/health-card";
 import { ModelInProductionCard } from "@/features/overview/components/model-card";
 import { MonitoringCard } from "@/features/overview/components/monitoring-card";
-import { nav } from "@/lib/nav";
+import { PipelineCard } from "@/features/overview/components/pipeline-card";
+import { QuickActions } from "@/features/overview/components/quick-actions";
+import { probe, type CorpusCoverage, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import { perSensorScores } from "@/lib/model";
 
 // Every card reads the live API, so the page renders per request, never at build time.
 export const dynamic = "force-dynamic";
 
-export default function Page() {
+export default async function Page() {
+  const [info, links, coverage] = await Promise.all([
+    probe<ModelInfo>("/v1/model/info"),
+    probe<Links>("/v1/links", { timeoutMs: 3_000 }),
+    probe<CorpusCoverage>("/v1/corpus/coverage"),
+  ]);
+  const mlflow = links.state === "ok" ? links.data.mlflow : null;
+  const grafana = links.state === "ok" ? links.data.grafana : null;
+
+  // The scorecard comes from the model card (contract v2) or, on an older API, from the
+  // evaluation run that produced the served version.
+  let scores = null;
+  if (info.state === "ok" && info.data.available !== false && info.data.name) {
+    scores = perSensorScores(info.data, null);
+    if (!scores && info.data.registry?.run_id) {
+      const runs = await probe<EvaluationRuns>("/v1/evaluation/runs");
+      scores = perSensorScores(info.data, runs.state === "ok" && runs.data.available ? runs.data : null);
+    }
+  }
+
   return (
     <>
-      <PageHeader
-        title="Overview"
-        description="Model in production, pipeline state, health, recent activity"
-      />
-      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-2">
-        <ModelInProductionCard />
-        <HealthCard />
+      <PageHeader title="Overview" description="Model in production, pipeline state, health, recent activity" />
+      <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-3">
+        <ModelInProductionCard info={info} scores={scores} mlflow={mlflow} />
+        <HealthCard grafana={grafana} />
+        <PipelineCard coverage={coverage} />
+        <ActivityCard />
+        <QuickActions coverage={coverage} />
         <MonitoringCard />
-        <section className="border border-rule bg-surface lg:col-span-2">
-          <h2 className="border-b border-rule px-4 py-3 text-sm font-semibold text-ink">
-            Sections
-          </h2>
-          <ul className="grid divide-y divide-rule text-sm sm:grid-cols-2 sm:divide-y-0">
-            {nav.slice(1).map(({ title, href, description }) => (
-              <li key={title} className="border-rule px-4 py-2.5 sm:border-b">
-                <Link href={href} className="text-primary hover:underline">
-                  {title}
-                </Link>
-                <span className="mt-0.5 block text-ink-muted">{description}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
       </div>
     </>
   );

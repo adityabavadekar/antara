@@ -21,6 +21,11 @@
   --color-accent: #ff6b1a;
   --color-success: #1a7f4b;
   --color-error: #b3261e;
+  /* Warning text: the saffron accent is 2.8:1 on white, too faint for text, so warnings use
+     a darkened saffron (6.3:1) and keep the accent for marks and active state. */
+  --color-warn: #9a4a00;
+  /* Saffron for marks and active state; `accent` is taken by shadcn's pale hover tint. */
+  --color-saffron: #ff6b1a;
 
   --radius-sharp: 2px;
 }
@@ -95,6 +100,8 @@ body {
   --color-accent: #ff8442;
   --color-success: #3fa877;
   --color-error: #e2635b;
+  --color-warn: #ffa066;
+  --color-saffron: #ff8442;
 
   --background: #0f1113;
   --foreground: #e8eaec;
@@ -129,7 +136,33 @@ body {
   --sidebar-ring: #4a90c2;
 }
 
-/* High contrast composes with either theme. */
+/* High-contrast toggle: government portals offer this, and it is not decoration. Set as
+   `data-contrast="high"` on <html> (components/layout/contrast-toggle.tsx) and composes with
+   either theme: pure ground, pure ink, rules at full ink, status colours darkened. */
+[data-contrast="high"] {
+  --color-page: #ffffff;
+  --color-surface: #ffffff;
+  --color-rule: #000000;
+  --color-ink: #000000;
+  --color-ink-muted: #1a1d21;
+  --color-primary: #00308f;
+  --color-primary-hover: #002466;
+  --color-success: #005a2b;
+  --color-error: #8c0000;
+  --color-warn: #7a3800;
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted-foreground: #1a1d21;
+  --border: #000000;
+  --input: #000000;
+  --primary: #00308f;
+  --ring: #000000;
+  --chart-1: #00308f;
+  --chart-4: #1a1d21;
+}
+
 .dark[data-contrast="high"] {
   --color-page: #000000;
   --color-surface: #000000;
@@ -137,15 +170,28 @@ body {
   --color-ink: #ffffff;
   --color-ink-muted: #e8eaec;
   --color-primary: #7cc0f0;
+  --color-primary-hover: #a3d4f5;
+  --color-success: #6fd6a2;
+  --color-error: #ff8f87;
+  --color-warn: #ffc08f;
+  --background: #000000;
+  --foreground: #ffffff;
+  --card: #000000;
+  --popover: #000000;
+  --muted-foreground: #e8eaec;
+  --border: #ffffff;
+  --input: #ffffff;
+  --primary: #7cc0f0;
+  --primary-foreground: #000000;
+  --ring: #ffffff;
+  --chart-1: #7cc0f0;
+  --chart-4: #e8eaec;
 }
 
-/* High-contrast toggle: government portals offer this, and it is not decoration. */
-[data-contrast="high"] {
-  --color-page: #ffffff;
-  --color-rule: #000000;
-  --color-ink: #000000;
-  --color-ink-muted: #1a1d21;
-  --color-primary: #00308f;
+/* Rules become thicker focus targets in high contrast. */
+[data-contrast="high"] :focus-visible {
+  outline: 3px solid var(--color-ink) !important;
+  outline-offset: 2px;
 }
 
 @theme inline {
@@ -202,5 +248,71 @@ body {
   }
   html {
     @apply font-sans;
+  }
+}
+
+/* Shown only on paper (report headers, resolved link targets). */
+.print-only {
+  display: none;
+}
+
+/* Every animation behind prefers-reduced-motion (design.md section 3). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Print: the evaluation report and any page print as a plain document. Chrome, controls and
+   live status are dropped; tables keep their rows together; links print their target. */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+  :root,
+  .dark {
+    --color-page: #ffffff;
+    --color-surface: #ffffff;
+    --color-rule: #9aa2aa;
+    --color-ink: #000000;
+    --color-ink-muted: #333333;
+    --color-primary: #0b3d6b;
+    --background: #ffffff;
+    --foreground: #000000;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+  .print-hidden {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+  section,
+  figure,
+  tr {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  .print-url[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 9pt;
+    word-break: break-all;
   }
 }

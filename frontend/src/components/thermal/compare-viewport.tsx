@@ -1,7 +1,22 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, Columns2, Flame, Film, Pause, Play, SplitSquareHorizontal } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Flame,
+  Film,
+  Grid2x2Check,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  SplitSquareHorizontal,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { LabeledSelect } from "@/components/layout/labeled-select";
 import { ColormapLegend } from "@/components/thermal/colormap-legend";
@@ -16,20 +31,32 @@ import {
   type ColormapName,
 } from "@/components/thermal/colormap";
 import { FrameKind } from "@/components/thermal/frame-kind";
-import { ProbeSurface, TirCanvas, layerSize, type ProbePoint, type TirLayer } from "@/components/thermal/tir-canvas";
+import {
+  ProbeSurface,
+  TirCanvas,
+  ViewLayer,
+  ZOOM_IDENTITY,
+  ZOOM_MAX,
+  layerSize,
+  zoomAt,
+  type ProbePoint,
+  type TirLayer,
+  type ZoomView,
+} from "@/components/thermal/tir-canvas";
 import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import type { InterpolateIndexedResponse } from "@/lib/api";
 import { fmtTime, sensorLabel } from "@/lib/format";
+import type { InterpolateResult } from "@/lib/api-workspace";
 import { cn } from "@/lib/utils";
 
-export type ViewMode = "side" | "swipe" | "diff" | "motion";
+export type ViewMode = "side" | "swipe" | "diff" | "ssim" | "motion";
+export const VIEW_MODES: ViewMode[] = ["side", "swipe", "diff", "ssim", "motion"];
 
 type Frame = {
   key: "t0" | "pred" | "truth" | "t2";
   label: string;
-  time: string;
+  time: string | null;
   kind: "native" | "interpolated";
   layer: TirLayer | null;
   codes: BtCodes | null;
@@ -38,24 +65,53 @@ type Frame = {
 
 const FPS = [1, 2, 4];
 
-/** Four ways to compare a synthesized midpoint with its inputs and the observed truth:
- *  side by side, a swipe between T̂1 and T1, the |T̂1 − T1| error map, and a motion loop
- *  T0 → T̂1 → T2. With 8-bit arrays in the response, frames render client side through a
- *  selectable colormap and a shared pixel probe reads kelvin in every frame; without them
- *  the server PNGs are shown and the probe reports position only. */
+function subscribeFullscreen(cb: () => void) {
+  document.addEventListener("fullscreenchange", cb);
+  return () => document.removeEventListener("fullscreenchange", cb);
+}
+
+/** Five ways to compare a synthesized midpoint with its inputs and the observed truth: side by
+ *  side, a swipe between T̂1 and T1, the |T̂1 − T1| error map, the local SSIM map, and a motion
+ *  loop T0 → T̂1 → T2. Every tile shares one zoom and pan and one pixel probe, so a feature can
+ *  be followed across frames. With 8-bit arrays in the response, frames render client side
+ *  through a selectable colormap and the probe reads kelvin; without them the server PNGs are
+ *  shown and the probe reports position only. Mode and colormap are controlled so the parent
+ *  can keep them in the URL. */
 export function CompareViewport({
   result,
   busy,
   onPick,
+  pickHint,
+  mode,
+  onModeChange,
+  colormap,
+  onColormapChange,
 }: {
-  result: InterpolateIndexedResponse;
+  result: InterpolateResult;
   busy: boolean;
-  onPick: (fx: number, fy: number) => void;
+  onPick?: (fx: number, fy: number) => void;
+  /** Why picking is unavailable, when `onPick` is absent. */
+  pickHint?: string;
+  mode: ViewMode;
+  onModeChange: (m: ViewMode) => void;
+  colormap: ColormapName;
+  onColormapChange: (c: ColormapName) => void;
 }) {
-  const [mode, setMode] = useState<ViewMode>("side");
-  const [colormap, setColormap] = useState<ColormapName>("thermal");
   const [probe, setProbe] = useState<ProbePoint | null>(null);
   const [swipe, setSwipe] = useState(50);
+  const [view, setView] = useState<ZoomView>(ZOOM_IDENTITY);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  const fullscreen = useSyncExternalStore(
+    subscribeFullscreen,
+    () => document.fullscreenElement !== null && document.fullscreenElement === rootRef.current,
+    () => false,
+  );
+  const canFullscreen = useSyncExternalStore(
+    subscribeFullscreen,
+    () => Boolean(document.fullscreenEnabled),
+    () => true,
+  );
 
   const frames = useMemo(() => buildFrames(result), [result]);
   const byKey = Object.fromEntries(frames.map((f) => [f.key, f])) as Record<Frame["key"], Frame>;
@@ -63,6 +119,7 @@ export function CompareViewport({
   const truth = byKey.truth;
   const hasArrays = frames.every((f) => f.key === "truth" || f.codes);
   const hasTruth = Boolean(truth.layer);
+  const ssimImage = result.images.ssim_map ?? null;
 
   const errorLayer: TirLayer | null =
     pred.codes && truth.codes
@@ -70,32 +127,63 @@ export function CompareViewport({
       : result.images.abs_error
         ? { kind: "png", image: result.images.abs_error }
         : null;
+  const ssimLayer: TirLayer | null = ssimImage ? { kind: "png", image: ssimImage } : null;
 
   const grid = layerSize(pred.layer!);
-  const where = `${sensorLabel(result.sensor)}, ${result.crop.size} px crop`;
-  const surface = {
+  const where = `${result.sensor ? sensorLabel(result.sensor) : "Uploaded frames"}, ${result.crop.size} px crop`;
+  const surface: SurfaceProps = {
     width: grid.width,
     height: grid.height,
     probe,
     onProbe: setProbe,
     onPick: busy ? undefined : onPick,
+    view,
+    onView: setView,
   };
   const cmap = hasArrays ? colormap : "thermal";
-  const effectiveMode = !hasTruth && (mode === "swipe" || mode === "diff") ? "side" : mode;
+  const needsTruth = mode === "swipe" || mode === "diff" || mode === "ssim";
+  const effectiveMode: ViewMode =
+    (needsTruth && !hasTruth) || (mode === "ssim" && !ssimLayer) ? "side" : mode;
+
+  const truthReason = "Needs the observed midpoint T1, which is not on disk for this pair";
+  const ssimReason = !hasTruth
+    ? truthReason
+    : "Needs API update: this API returns no images.ssim_map";
+
+  async function toggleFullscreen() {
+    try {
+      if (fullscreen) await document.exitFullscreen();
+      else await rootRef.current?.requestFullscreen();
+    } catch {
+      // Refused by the browser (iframe policy, no user gesture); the button stays as it was.
+    }
+  }
+
+  const zoomPct = Math.round(view.s * 100);
 
   return (
-    <div className={cn(busy && "opacity-60 motion-safe:transition-opacity")}>
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule p-4">
-        <Tabs value={effectiveMode} onValueChange={(v) => setMode(v as ViewMode)}>
+    <div
+      ref={rootRef}
+      className={cn(
+        "bg-surface",
+        fullscreen && "h-full overflow-auto",
+        busy && "opacity-60 motion-safe:transition-opacity",
+      )}
+    >
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule p-3">
+        <Tabs value={effectiveMode} onValueChange={(v) => onModeChange(v as ViewMode)}>
           <TabsList aria-label="Comparison mode" className="h-auto flex-wrap rounded-none">
             <TabsTrigger value="side" className="rounded-none">
               <Columns2 aria-hidden /> Side by side
             </TabsTrigger>
-            <TabsTrigger value="swipe" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : "Needs the observed midpoint T1"}>
+            <TabsTrigger value="swipe" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : truthReason}>
               <SplitSquareHorizontal aria-hidden /> Swipe
             </TabsTrigger>
-            <TabsTrigger value="diff" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : "Needs the observed midpoint T1"}>
+            <TabsTrigger value="diff" disabled={!hasTruth} className="rounded-none" title={hasTruth ? undefined : truthReason}>
               <Flame aria-hidden /> Error map
+            </TabsTrigger>
+            <TabsTrigger value="ssim" disabled={!ssimLayer} className="rounded-none" title={ssimLayer ? undefined : ssimReason}>
+              <Grid2x2Check aria-hidden /> SSIM map
             </TabsTrigger>
             <TabsTrigger value="motion" className="rounded-none">
               <Film aria-hidden /> Motion
@@ -106,15 +194,79 @@ export function CompareViewport({
           id="cv-colormap"
           label="Colormap"
           value={cmap}
-          onValueChange={(v) => setColormap(v as ColormapName)}
+          onValueChange={(v) => onColormapChange(v as ColormapName)}
           options={COLORMAPS}
           disabled={!hasArrays}
-          className="w-52"
+          className="w-48"
         />
       </div>
+
+      <div
+        role="toolbar"
+        aria-label="Zoom and view"
+        className="flex flex-wrap items-center gap-2 border-b border-rule px-3 py-2"
+      >
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          aria-label="Zoom out"
+          disabled={view.s <= 1}
+          title={view.s <= 1 ? "Already at the whole crop" : "Zoom out"}
+          onClick={() => setView((v) => zoomAt(v, 1 / 1.5))}
+        >
+          <ZoomOut aria-hidden />
+        </Button>
+        <output aria-live="polite" className="w-14 text-center text-xs text-ink tabular" aria-label="Zoom level">
+          {zoomPct}%
+        </output>
+        <Button
+          type="button"
+          variant="outline"
+          size="icon-sm"
+          aria-label="Zoom in"
+          disabled={view.s >= ZOOM_MAX}
+          title={view.s >= ZOOM_MAX ? `Maximum zoom is ${ZOOM_MAX * 100}%` : "Zoom in"}
+          onClick={() => setView((v) => zoomAt(v, 1.5))}
+        >
+          <ZoomIn aria-hidden />
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={view.s === 1 && view.ox === 0 && view.oy === 0}
+          title="Show the whole crop"
+          onClick={() => setView(ZOOM_IDENTITY)}
+        >
+          <RotateCcw aria-hidden /> Reset view
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-pressed={fullscreen}
+          disabled={!canFullscreen}
+          title={canFullscreen ? undefined : "This browser or frame does not allow fullscreen"}
+          onClick={() => void toggleFullscreen()}
+        >
+          {fullscreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
+          {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+        </Button>
+        <p className="ml-auto text-xs text-ink-muted">
+          Wheel or <kbd className="font-mono">+</kbd>/<kbd className="font-mono">−</kbd> to zoom,
+          drag to pan, <kbd className="font-mono">0</kbd> resets
+          {onPick ? ". Click re-centres the crop" : pickHint ? `. ${pickHint}` : ""}
+        </p>
+      </div>
+
       {!hasTruth ? (
         <p className="border-b border-rule px-4 py-2 text-xs text-ink-muted">
-          Swipe and error map need the observed midpoint T1, which is not on disk for this pair.
+          Swipe, error map and SSIM map need the observed midpoint T1, which is not available for these frames.
+        </p>
+      ) : !ssimLayer ? (
+        <p className="border-b border-rule px-4 py-2 text-xs text-ink-muted">
+          SSIM map needs API update: the connected API does not return <code className="font-mono">images.ssim_map</code>.
         </p>
       ) : null}
       {!hasArrays ? (
@@ -124,9 +276,9 @@ export function CompareViewport({
         </p>
       ) : null}
 
-      <div className="p-4">
+      <div className="p-3">
         {effectiveMode === "side" ? (
-          <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
+          <ul className={cn("grid grid-cols-2 gap-3 sm:grid-cols-3", fullscreen && "xl:grid-cols-5")}>
             {frames.map((f) => (
               <li key={f.key} className="min-w-0">
                 <Tile frame={f} colormap={cmap} surface={surface} />
@@ -139,15 +291,25 @@ export function CompareViewport({
         ) : null}
 
         {effectiveMode === "swipe" ? (
-          <div className="mx-auto max-w-lg">
-            <ProbeSurface {...surface} label="Swipe comparison, model T̂1 left, observed T1 right" className="border border-rule">
+          <div className={cn("mx-auto", fullscreen ? "max-w-[min(90vh,100%)]" : "max-w-xl")}>
+            <ProbeSurface
+              {...surface}
+              label="Swipe comparison, model T̂1 left, observed T1 right"
+              className="border border-rule"
+              overlay={
+                <>
+                  <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - swipe}% 0 0)` }}>
+                    <ViewLayer view={view}>
+                      <TirCanvas layer={pred.layer!} colormap={cmap} alt={pred.alt} />
+                    </ViewLayer>
+                  </div>
+                  <div aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-ink" style={{ left: `${swipe}%` }} />
+                  <FrameKind kind="interpolated" className="pointer-events-none absolute top-2 left-2" />
+                  <FrameKind kind="native" className="pointer-events-none absolute top-2 right-2" />
+                </>
+              }
+            >
               <TirCanvas layer={truth.layer!} colormap={cmap} alt={truth.alt} />
-              <div className="absolute inset-0" style={{ clipPath: `inset(0 ${100 - swipe}% 0 0)` }}>
-                <TirCanvas layer={pred.layer!} colormap={cmap} alt={pred.alt} />
-              </div>
-              <div aria-hidden className="pointer-events-none absolute inset-y-0 w-0.5 bg-ink" style={{ left: `${swipe}%` }} />
-              <FrameKind kind="interpolated" className="pointer-events-none absolute top-2 left-2" />
-              <FrameKind kind="native" className="pointer-events-none absolute top-2 right-2" />
             </ProbeSurface>
             <div className="mt-3 flex items-center gap-3 text-xs text-ink-muted">
               <span className="shrink-0">T̂1 model</span>
@@ -164,7 +326,7 @@ export function CompareViewport({
           </div>
         ) : null}
 
-        {effectiveMode === "diff" ? (
+        {effectiveMode === "diff" || effectiveMode === "ssim" ? (
           <ul className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <li className="min-w-0">
               <Tile frame={pred} colormap={cmap} surface={surface} />
@@ -173,13 +335,25 @@ export function CompareViewport({
               <Tile frame={truth} colormap={cmap} surface={surface} />
             </li>
             <li className="min-w-0">
-              <ErrorTile layer={errorLayer} surface={surface} alt={`Absolute error |T̂1 − T1|, ${where}`} />
+              {effectiveMode === "diff" ? (
+                <ErrorTile layer={errorLayer} surface={surface} alt={`Absolute error |T̂1 − T1|, ${where}`} />
+              ) : (
+                <figure>
+                  <ProbeSurface {...surface} label="Local SSIM map" className="border border-rule">
+                    <TirCanvas layer={ssimLayer!} alt={`Local SSIM of T̂1 against T1, ${where}; bright is poor structural match`} />
+                  </ProbeSurface>
+                  <figcaption className="mt-1.5 text-xs">
+                    <span className="text-ink">Local SSIM</span>
+                    <span className="block font-mono text-ink-muted">bright = low SSIM</span>
+                  </figcaption>
+                </figure>
+              )}
             </li>
           </ul>
         ) : null}
 
         {effectiveMode === "motion" ? (
-          <MotionLoop frames={frames} colormap={cmap} surface={surface} />
+          <MotionLoop frames={frames} colormap={cmap} surface={surface} wide={fullscreen} />
         ) : null}
       </div>
 
@@ -187,7 +361,11 @@ export function CompareViewport({
 
       <div className="grid gap-4 border-t border-rule p-4 sm:grid-cols-2">
         <ColormapLegend kind="bt" colormap={cmap} vmin={result.images.t0.vmin_k} vmax={result.images.t0.vmax_k} />
-        <ColormapLegend kind="error" vmin={result.images.abs_error?.vmin_k} vmax={result.images.abs_error?.vmax_k} />
+        {effectiveMode === "ssim" ? (
+          <ColormapLegend kind="ssim" />
+        ) : (
+          <ColormapLegend kind="error" vmin={result.images.abs_error?.vmin_k} vmax={result.images.abs_error?.vmax_k} />
+        )}
       </div>
     </div>
   );
@@ -199,6 +377,8 @@ type SurfaceProps = {
   probe: ProbePoint | null;
   onProbe: (p: ProbePoint | null) => void;
   onPick?: (fx: number, fy: number) => void;
+  view: ZoomView;
+  onView: (v: ZoomView) => void;
 };
 
 function Tile({ frame, colormap, surface }: { frame: Frame; colormap: ColormapName; surface: SurfaceProps }) {
@@ -210,12 +390,12 @@ function Tile({ frame, colormap, surface }: { frame: Frame; colormap: ColormapNa
         </ProbeSurface>
       ) : (
         <div className="flex aspect-square w-full items-center justify-center border border-dashed border-rule bg-page p-2 text-center text-xs text-ink-muted">
-          No observed midpoint on disk
+          No observed midpoint. Pick a pair marked &ldquo;truth&rdquo; or upload T1.
         </div>
       )}
       <figcaption className="mt-1.5 text-xs">
         <span className={frame.key === "pred" ? "font-semibold text-primary" : "text-ink"}>{frame.label}</span>
-        <span className="block font-mono text-ink-muted">{fmtTime(frame.time)}</span>
+        <span className="block truncate font-mono text-ink-muted">{fmtTime(frame.time)}</span>
       </figcaption>
     </figure>
   );
@@ -241,11 +421,20 @@ function ErrorTile({ layer, surface, alt }: { layer: TirLayer | null; surface: S
   );
 }
 
-function MotionLoop({ frames, colormap, surface }: { frames: Frame[]; colormap: ColormapName; surface: SurfaceProps }) {
+function MotionLoop({
+  frames,
+  colormap,
+  surface,
+  wide,
+}: {
+  frames: Frame[];
+  colormap: ColormapName;
+  surface: SurfaceProps;
+  wide: boolean;
+}) {
   const [withTruth, setWithTruth] = useState(false);
-  const [playing, setPlaying] = useState(
-    () => typeof window === "undefined" || !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-  );
+  // Never starts on its own: autoplay is opt-in, which also honours prefers-reduced-motion.
+  const [playing, setPlaying] = useState(false);
   const [fps, setFps] = useState(2);
   const [at, setAt] = useState<Frame["key"]>("t0");
 
@@ -273,15 +462,15 @@ function MotionLoop({ frames, colormap, surface }: { frames: Frame[]; colormap: 
   };
 
   return (
-    <div className="mx-auto grid max-w-3xl gap-4 md:grid-cols-[minmax(0,1fr)_14rem]">
+    <div className={cn("mx-auto grid gap-4 md:grid-cols-[minmax(0,1fr)_13rem]", wide ? "max-w-6xl" : "max-w-3xl")}>
       <figure className="min-w-0">
         <ProbeSurface
           {...surface}
           label={`Motion loop, showing ${frame.label}`}
           className={cn("border-2", frame.kind === "native" ? "border-primary" : "border-dashed border-chart-2")}
+          overlay={<FrameKind kind={frame.kind} className="pointer-events-none absolute top-2 left-2" />}
         >
           <TirCanvas layer={frame.layer!} colormap={colormap} alt={frame.alt} />
-          <FrameKind kind={frame.kind} className="pointer-events-none absolute top-2 left-2" />
         </ProbeSurface>
         <figcaption className="mt-2">
           <span className="block text-sm text-ink">{frame.label}</span>
@@ -335,7 +524,11 @@ function MotionLoop({ frames, colormap, surface }: { frames: Frame[]; colormap: 
           />
           <span>
             Include observed T1
-            <span className="block text-xs text-ink-muted">Loops T0 → T̂1 → T1 → T2 to see where the model departs</span>
+            <span className="block text-xs text-ink-muted">
+              {frames.find((f) => f.key === "truth")?.layer
+                ? "Loops T0 → T̂1 → T1 → T2 to see where the model departs"
+                : "Unavailable: no observed midpoint for these frames"}
+            </span>
           </span>
         </label>
       </div>
@@ -352,7 +545,7 @@ function ProbeReadout({
 }: {
   probe: ProbePoint | null;
   frames: Frame[];
-  result: InterpolateIndexedResponse;
+  result: InterpolateResult;
   hasArrays: boolean;
 }) {
   const pred = frames.find((f) => f.key === "pred")!;
@@ -364,8 +557,7 @@ function ProbeReadout({
   if (!probe || !grid) {
     body = (
       <p className="text-ink-muted">
-        Hover a frame, or focus one and use the arrow keys, to read the pixel in every frame. Click or
-        press Enter to re-centre the crop there.
+        Hover a frame, or focus one and use the arrow keys, to read the pixel in every frame.
       </p>
     );
   } else {
@@ -437,17 +629,18 @@ function ProbeReadout({
   );
 }
 
-function buildFrames(r: InterpolateIndexedResponse): Frame[] {
-  const where = `${sensorLabel(r.sensor)}, ${r.crop.size} px crop at row ${r.crop.row}, col ${r.crop.col}`;
+function buildFrames(r: InterpolateResult): Frame[] {
+  const who = r.sensor ? sensorLabel(r.sensor) : "Uploaded frames";
+  const where = `${who}, ${r.crop.size} px crop at row ${r.crop.row}, col ${r.crop.col}`;
   const arr = r.arrays ?? null;
   const decode = (a: Parameters<typeof decodeBtArray>[0] | null | undefined) => (a ? decodeBtArray(a) : null);
   const make = (
     key: Frame["key"],
     label: string,
-    time: string,
+    time: string | null,
     kind: Frame["kind"],
     codes: BtCodes | null,
-    png: InterpolateIndexedResponse["images"]["t0"] | null,
+    png: InterpolateResult["images"]["t0"] | null,
     alt: string,
   ): Frame => ({
     key,

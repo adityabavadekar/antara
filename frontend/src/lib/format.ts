@@ -41,6 +41,13 @@ export function fmtMinutes(min: number | null | undefined): string {
   return `${(h / 24).toFixed(1)} d`;
 }
 
+/** Seconds as a compact duration: 5400 -> "1.5 h". */
+export function fmtDuration(s: number | null | undefined): string {
+  if (s === null || s === undefined || Number.isNaN(s)) return "-";
+  if (s < 90) return `${Math.round(s)} s`;
+  return fmtMinutes(s / 60);
+}
+
 /** Sensor ids from params.yaml, in ingest order. Used only when the API cannot list them. */
 export const DEFAULT_SENSORS = ["goes19", "himawari9", "insat3ds"] as const;
 

@@ -123,7 +123,7 @@ export function SeriesChart({
         </span>
       </figcaption>
       <div className="mt-1 flex gap-2">
-        <div aria-hidden className="flex w-10 shrink-0 flex-col justify-between text-right text-[11px] text-ink-muted tabular">
+        <div aria-hidden className="flex w-10 shrink-0 flex-col justify-between text-right text-xs text-ink-muted tabular">
           <span>{y1.toFixed(digits)}</span>
           <span>{y0.toFixed(digits)}</span>
         </div>
@@ -177,7 +177,7 @@ export function SeriesChart({
           ) : null}
         </div>
       </div>
-      <div aria-hidden className="mt-1 ml-12 flex justify-between font-mono text-[11px] text-ink-muted">
+      <div aria-hidden className="mt-1 ml-12 flex justify-between font-mono text-xs text-ink-muted">
         <span>{fmtTime(new Date(t0).toISOString())}</span>
         <span>{fmtTime(new Date(t1).toISOString())}</span>
       </div>

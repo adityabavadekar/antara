@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist } from "next/font/google";
 
+import { contrastBootScript } from "@/lib/contrast";
 import { Shell } from "@/components/layout/shell";
 import { SkipToMain } from "@/components/layout/skip-to-main";
 import { ThemeProvider } from "@/components/layout/theme-provider";
@@ -17,6 +18,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="en" className={cn("font-sans", geist.variable)} suppressHydrationWarning>
+      <head>
+        {/* Applies a saved high-contrast choice before first paint. */}
+        <script dangerouslySetInnerHTML={{ __html: contrastBootScript }} />
+      </head>
       <body className="antialiased">
         <ThemeProvider>
           <SkipToMain />

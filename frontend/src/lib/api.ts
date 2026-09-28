@@ -62,6 +62,11 @@ export type Health = {
   version: string;
   model_loaded: boolean;
   model_alias: string;
+  /** Added after v1; absent on an older API. */
+  model_version?: string | null;
+  backend?: string | null;
+  device?: string | null;
+  latency_baseline_ms?: number | null;
 };
 
 /** Fields every endpoint may carry when a data source is missing: HTTP 200 with
@@ -265,6 +270,12 @@ export type DriftReference = {
   bt_mean_k: number;
   bt_std_k: number;
   cloud_fraction_240k: number;
+  /** Frame-to-frame spread of the per-frame means, the z-test denominator. */
+  bt_mean_spread_k?: number | null;
+  cloud_fraction_spread?: number | null;
+  /** INSAT: off-disk space pixels excluded from the statistics. */
+  space_masked?: boolean;
+  offdisk_fraction?: number;
 };
 
 export type DriftCheck = Availability & {
@@ -346,6 +357,38 @@ export type ModelInfo = Availability & {
   registry_reason?: string | null;
   versions: ModelVersion[] | null;
   lineage: Record<string, string> | null;
+  /** API contract v2; absent on an older API. */
+  card?: ModelCard | null;
+  mlflow_run_url?: string | null;
+  mlflow_model_url?: string | null;
+};
+
+/** `card` on GET /v1/model/info (API contract v2). Every list may be empty; failure modes
+ *  are data-derived statements from the API, never written here. */
+export type ModelCard = {
+  intended_use?: string | null;
+  out_of_scope?: string[] | null;
+  data_composition?: {
+    sensor: string;
+    frames: number | null;
+    train_window: string | null;
+    test_window: string | null;
+  }[] | null;
+  known_failure_modes?: string[] | null;
+  promotion_floor?: {
+    metric: string;
+    min_value: number | null;
+    require_no_sensor_regression?: boolean;
+    require_approval_tag?: boolean;
+  } | null;
+  per_sensor?: {
+    sensor: string;
+    gap_min: number;
+    ssim: number | null;
+    l1_k: number | null;
+    blend_ssim: number | null;
+    blend_l1_k: number | null;
+  }[] | null;
 };
 
 // GET /v1/evaluation/runs
@@ -389,6 +432,97 @@ export type EvaluationRuns = Availability & {
   runs: EvalRun[];
   baseline: EvalRun | null;
 };
+
+// API contract v2: GET /v1/links, /v1/monitoring/health, /v1/activity
+
+export type Links = {
+  mlflow: string | null;
+  grafana: string | null;
+  repo: string | null;
+  api_docs: string | null;
+};
+
+export type MonitoringHealth = Availability & {
+  window?: string;
+  request_rate_rps?: number | null;
+  /** 5xx share of requests, 0..1. */
+  error_rate?: number | null;
+  latency_p50_ms?: number | null;
+  latency_p99_ms?: number | null;
+  inference_p95_ms?: number | null;
+  served_model_version?: string | null;
+  uptime_s?: number | null;
+  grafana_url?: string | null;
+};
+
+export type ActivityItem = {
+  t: string | null;
+  kind: "run" | "model_version" | "alias" | string;
+  title: string;
+  detail?: string | null;
+  status: "ok" | "failed" | "running" | "info" | string;
+  link?: string | null;
+};
+
+export type Activity = Availability & { items: ActivityItem[] };
+
+/** Outcome of a request that may legitimately be absent (a v2 endpoint on a v1 API).
+ *  `missing` means the route does not exist (404), which is a version problem, not an outage. */
+export type Probe<T> =
+  | { state: "ok"; data: T }
+  | { state: "missing"; message: string }
+  | { state: "error"; message: string };
+
+/** Fetch JSON without throwing: the caller renders ok / missing endpoint / failure
+ *  differently. Works in server and client components. */
+export async function probe<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<Probe<T>> {
+  const { timeoutMs = 10_000, ...rest } = init ?? {};
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  const outer = rest.signal;
+  if (outer) outer.addEventListener("abort", () => ctl.abort(), { once: true });
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...rest,
+      signal: ctl.signal,
+      headers: { Accept: "application/json", ...rest.headers },
+      cache: "no-store",
+    });
+    if (res.status === 404 || res.status === 405) {
+      return { state: "missing", message: `GET ${path} returned ${res.status}` };
+    }
+    if (!res.ok) return { state: "error", message: `GET ${path} returned ${res.status}` };
+    return { state: "ok", data: (await res.json()) as T };
+  } catch (e) {
+    const aborted = e instanceof DOMException && e.name === "AbortError";
+    return {
+      state: "error",
+      message: aborted ? `GET ${path} timed out after ${timeoutMs / 1000} s` : `API unreachable at ${API_BASE}`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** MLflow UI deep links. `#/runs/<id>` redirects to the run inside its experiment. */
+export function mlflowRunLink(base: string | null | undefined, runId: string | null | undefined): string | null {
+  if (!base || !runId) return null;
+  return `${base.replace(/\/$/, "")}/#/runs/${encodeURIComponent(runId)}`;
+}
+
+export function mlflowModelVersionLink(
+  base: string | null | undefined,
+  name: string | null | undefined,
+  version: string | null | undefined,
+): string | null {
+  if (!base || !name || !version) return null;
+  return `${base.replace(/\/$/, "")}/#/models/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
+}
+
+/** Absolute URL for an API-relative path such as `/docs`. */
+export function apiUrl(path: string): string {
+  return /^https?:/.test(path) ? path : `${API_BASE}${path}`;
+}
 
 /** Human message for a failed request, so a route renders the cause rather than a blank. */
 export function errorMessage(e: unknown): string {

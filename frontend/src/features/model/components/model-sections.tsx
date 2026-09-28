@@ -1,7 +1,8 @@
-import { Panel, Row, Rows, TableScroll, Unavailable } from "@/components/layout/panel";
+import { ExternalLink } from "@/components/layout/external-link";
+import { EmptyState, Panel, Row, Rows, TableScroll, Unavailable } from "@/components/layout/panel";
 import { Status } from "@/components/layout/status";
 import { Badge } from "@/components/ui/badge";
-import type { ModelInfo, ModelVersion, RegistryEntry } from "@/lib/api";
+import { mlflowModelVersionLink, mlflowRunLink, type ModelInfo, type ModelVersion, type RegistryEntry } from "@/lib/api";
 import { fmtNum, fmtTime } from "@/lib/format";
 
 const KEY_METRICS: { key: string; label: string; digits: number; hint: string }[] = [
@@ -11,12 +12,12 @@ const KEY_METRICS: { key: string; label: string; digits: number; hint: string }[
   { key: "test/dice_240k_mean", label: "Dice 240 K", digits: 3, hint: "cloud mask overlap" },
 ];
 
-export function ModelCardPanel({ info }: { info: ModelInfo }) {
+export function ModelCardPanel({ info, mlflow }: { info: ModelInfo; mlflow?: string | null }) {
   const reg = info.registry;
   return (
     <Panel
-      title="Model card"
-      id="model-card"
+      title="Served version"
+      id="model-served"
       actions={
         reg ? (
           <Status tone="good">Registered</Status>
@@ -33,11 +34,23 @@ export function ModelCardPanel({ info }: { info: ModelInfo }) {
         {reg ? (
           <>
             <Row label="Version">
-              <span className="tabular">v{reg.version}</span>
+              <ExternalLink
+                href={info.mlflow_model_url ?? mlflowModelVersionLink(mlflow, info.name, reg.version)}
+                missing="MLflow URL not configured"
+                className="tabular"
+              >
+                v{reg.version}
+              </ExternalLink>
             </Row>
-            <Row label="Run">
-              <span className="font-mono text-xs">{reg.run_name ?? "-"}</span>
-              <span className="block font-mono text-[11px] text-ink-muted">{reg.run_id}</span>
+            <Row label="Source run">
+              <ExternalLink
+                href={info.mlflow_run_url ?? mlflowRunLink(mlflow, reg.run_id)}
+                missing="MLflow URL not configured"
+                className="font-mono text-xs"
+              >
+                {reg.run_name ?? reg.run_id.slice(0, 12)}
+              </ExternalLink>
+              <span className="block font-mono text-xs text-ink-muted">{reg.run_id}</span>
             </Row>
             <Row label="Registered">
               <span className="font-mono text-xs">{fmtTime(reg.created)}</span>
@@ -70,7 +83,7 @@ function RegistryDetail({ reg }: { reg: RegistryEntry }) {
             <div key={m.key} className="bg-surface px-4 py-3">
               <dt className="text-xs text-ink-muted">{m.label}</dt>
               <dd className="mt-0.5 text-lg text-ink tabular">{fmtNum(metrics[m.key], m.digits)}</dd>
-              <dd className="text-[11px] text-ink-muted">{m.hint}</dd>
+              <dd className="text-xs text-ink-muted">{m.hint}</dd>
             </div>
           ))}
         </dl>
@@ -126,15 +139,41 @@ function KeyValueTable({ entries, caption }: { entries: [string, string][]; capt
 }
 
 /** Code SHA, sensors and split windows of the run behind the served version. */
-export function LineagePanel({ lineage, reason }: { lineage: Record<string, string> | null; reason: string | null }) {
+export function LineagePanel({
+  lineage,
+  reason,
+  repo,
+}: {
+  lineage: Record<string, string> | null;
+  reason: string | null;
+  repo?: string | null;
+}) {
   const entries = Object.entries(lineage ?? {}).sort(([a], [b]) => lineageRank(a) - lineageRank(b) || a.localeCompare(b));
+  const sha = lineage?.git_sha ?? null;
   return (
     <Panel title="Lineage" id="model-lineage">
       {entries.length ? (
-        <KeyValueTable entries={entries} caption="Lineage of the served model version" />
+        <>
+          {sha ? (
+            <Rows>
+              <Row label="Code">
+                <ExternalLink href={repo && /^[0-9a-f]{7,40}$/i.test(sha) ? `${repo}/tree/${sha}` : null} className="font-mono text-xs">
+                  {sha.slice(0, 12)}
+                </ExternalLink>
+              </Row>
+            </Rows>
+          ) : null}
+          <div className="border-t border-rule">
+            <KeyValueTable entries={entries} caption="Lineage of the served model version" />
+          </div>
+        </>
       ) : (
         <Unavailable>{lineage ? "The run recorded no lineage tags." : (reason ?? "No lineage: the served version has no run.")}</Unavailable>
       )}
+      <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">
+        Data version: the DVC revision is pinned in <span className="font-mono">dvc.lock</span> at the commit above;
+        the API does not expose it separately.
+      </p>
     </Panel>
   );
 }
@@ -148,9 +187,27 @@ function lineageRank(k: string): number {
 
 /** Registered versions, newest first, with the aliases each one holds. The version holding
  *  the serving alias is the one in production. */
-export function VersionsPanel({ versions, alias }: { versions: ModelVersion[]; alias: string }) {
+export function VersionsPanel({
+  versions,
+  alias,
+  name,
+  mlflow = null,
+}: {
+  versions: ModelVersion[];
+  alias: string;
+  name: string;
+  mlflow?: string | null;
+}) {
   return (
-    <Panel title="Versions and promotion history" id="model-versions">
+    <Panel
+      title="Promotion history"
+      id="model-versions"
+      actions={
+        <ExternalLink href={mlflow ? `${mlflow.replace(/\/$/, "")}/#/models/${encodeURIComponent(name)}` : null} missing="MLflow URL not configured" className="text-xs">
+          Registry in MLflow
+        </ExternalLink>
+      }
+    >
       {versions.length ? (
         <TableScroll label="Registered versions">
           <table className="w-full text-sm">
@@ -172,7 +229,16 @@ export function VersionsPanel({ versions, alias }: { versions: ModelVersion[]; a
                 return (
                   <tr key={v.version} className={serving ? "bg-page" : undefined}>
                     <th scope="row" className="px-4 py-2 text-left font-normal whitespace-nowrap tabular">
-                      v{v.version}
+                      <ExternalLink href={mlflowModelVersionLink(mlflow, name, v.version)}>v{v.version}</ExternalLink>
+                      {serving ? (
+                        <span className="mt-1 block">
+                          <Status tone="good">Serving</Status>
+                        </span>
+                      ) : v.aliases.some((a) => /challenger|candidate/i.test(a)) ? (
+                        <span className="mt-1 block">
+                          <Status tone="warn">Awaiting approval</Status>
+                        </span>
+                      ) : null}
                     </th>
                     <td className="px-4 py-2">
                       <span className="flex flex-wrap gap-1">
@@ -187,8 +253,10 @@ export function VersionsPanel({ versions, alias }: { versions: ModelVersion[]; a
                       </span>
                     </td>
                     <td className="px-4 py-2 whitespace-nowrap">
-                      <span className="font-mono text-xs">{v.run_name ?? "-"}</span>
-                      <span className="block font-mono text-[11px] text-ink-muted">{v.run_id.slice(0, 12)}</span>
+                      <ExternalLink href={mlflowRunLink(mlflow, v.run_id)} className="font-mono text-xs">
+                        {v.run_name ?? v.run_id.slice(0, 12)}
+                      </ExternalLink>
+                      <span className="block font-mono text-xs text-ink-muted">{v.run_id.slice(0, 12)}</span>
                     </td>
                     <td className="px-4 py-2 font-mono text-xs whitespace-nowrap">{fmtTime(v.created)}</td>
                     <td className="px-4 py-2 text-xs">{v.status}</td>
@@ -201,8 +269,14 @@ export function VersionsPanel({ versions, alias }: { versions: ModelVersion[]; a
           </table>
         </TableScroll>
       ) : (
-        <Unavailable>No registered versions.</Unavailable>
+        <EmptyState fix="register a model version (task promote, or the promote-model workflow).">
+          No registered versions.
+        </EmptyState>
       )}
+      <p className="border-t border-rule px-4 py-2 text-xs text-ink-muted">
+        Newest first; the version holding @{alias} is serving. Approver and gate result per version are recorded as
+        version tags in MLflow and are not listed here yet. Alias assignment times are not kept by the registry.
+      </p>
     </Panel>
   );
 }

@@ -1,46 +1,78 @@
+import { ExternalLink } from "@/components/layout/external-link";
 import { PageHeader } from "@/components/layout/page-header";
-import { Panel, Unavailable } from "@/components/layout/panel";
-import {
-  LineagePanel,
-  ModelCardPanel,
-  ServingPanel,
-  VersionsPanel,
-} from "@/features/model/components/model-sections";
-import { api, errorMessage, type ModelInfo } from "@/lib/api";
+import { Panel, ProbeNotice } from "@/components/layout/panel";
+import { GovernanceCard } from "@/features/model/components/governance-card";
+import { LineagePanel, ModelCardPanel, ServingPanel, VersionsPanel } from "@/features/model/components/model-sections";
+import { mlflowModelVersionLink, mlflowRunLink, probe, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import { perSensorScores } from "@/lib/model";
 
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
-  let info: ModelInfo | null = null;
-  let error: string | null = null;
-  try {
-    info = await api<ModelInfo>("/v1/model/info");
-  } catch (e) {
-    error = errorMessage(e);
+  const [info, links] = await Promise.all([
+    probe<ModelInfo>("/v1/model/info"),
+    probe<Links>("/v1/links", { timeoutMs: 3_000 }),
+  ]);
+  const l = links.state === "ok" ? links.data : null;
+  const mlflow = l?.mlflow ?? null;
+  const data = info.state === "ok" && info.data.available !== false && info.data.name ? info.data : null;
+
+  let scores = data ? perSensorScores(data, null) : null;
+  if (data && !scores && data.registry?.run_id) {
+    const runs = await probe<EvaluationRuns>("/v1/evaluation/runs");
+    scores = perSensorScores(data, runs.state === "ok" && runs.data.available ? runs.data : null);
   }
+  const reg = data?.registry ?? null;
 
   return (
     <>
-      <PageHeader title="Model" description="Model card, promotion history, lineage" />
+      <PageHeader
+        title="Model"
+        description="Governance: model card, promotion history, lineage"
+        actions={
+          data && reg ? (
+            <>
+              <ExternalLink
+                href={data.mlflow_run_url ?? mlflowRunLink(mlflow, reg.run_id)}
+                missing="MLflow URL not configured"
+                className="border border-rule bg-surface px-3 py-1.5 text-sm"
+              >
+                Source run in MLflow
+              </ExternalLink>
+              <ExternalLink
+                href={data.mlflow_model_url ?? mlflowModelVersionLink(mlflow, data.name, reg.version)}
+                missing="MLflow URL not configured"
+                className="border border-rule bg-surface px-3 py-1.5 text-sm"
+              >
+                Version v{reg.version} in MLflow
+              </ExternalLink>
+            </>
+          ) : null
+        }
+      />
       <div className="space-y-4 p-4 sm:p-6">
-        {error || !info || info.available === false || !info.name ? (
+        {!data ? (
           <Panel title="Model card" id="model-card">
-            <Unavailable>
-              {error
-                ? `Model info unavailable: ${error}`
-                : (info?.reason ?? info?.registry_reason ?? "Model info unavailable: the response did not match the contract")}
-            </Unavailable>
+            <ProbeNotice result={info} endpoint="GET /v1/model/info" label="Model info" contract="v1" />
+            {info.state === "ok" && info.data.available !== false && !info.data.name ? (
+              <ProbeNotice
+                result={{ state: "error", message: "the response did not match the contract (no model name)" }}
+                endpoint="GET /v1/model/info"
+                label="Model info"
+              />
+            ) : null}
           </Panel>
         ) : (
           <>
             <div className="grid gap-4 lg:grid-cols-[3fr_2fr]">
-              <ModelCardPanel info={info} />
+              <GovernanceCard info={data} scores={scores} />
               <div className="space-y-4">
-                <ServingPanel info={info} />
-                <LineagePanel lineage={info.lineage} reason={info.registry_reason ?? null} />
+                <ModelCardPanel info={data} mlflow={mlflow} />
+                <ServingPanel info={data} />
+                <LineagePanel lineage={data.lineage} reason={data.registry_reason ?? null} repo={l?.repo ?? null} />
               </div>
             </div>
-            <VersionsPanel versions={info.versions ?? []} alias={info.alias} />
+            <VersionsPanel versions={data.versions ?? []} alias={data.alias} name={data.name} mlflow={mlflow} />
           </>
         )}
       </div>

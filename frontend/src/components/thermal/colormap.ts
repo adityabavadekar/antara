@@ -114,6 +114,8 @@ export function btGradient(name: ColormapName = "thermal"): string {
 
 export const BT_GRADIENT = btGradient("thermal");
 export const ERROR_GRADIENT = cssGradient(ERROR_STOPS);
+/** SSIM map legend: 0 (poor structural match) bright, 1 dark, the error ramp reversed. */
+export const SSIM_GRADIENT = cssGradient(reverse(ERROR_STOPS));
 
 const lutCache = new Map<ColormapName, Uint8ClampedArray>();
 
