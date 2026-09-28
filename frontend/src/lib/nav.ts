@@ -1,12 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import {
-  Activity,
-  Boxes,
-  Clock,
-  Database,
-  LayoutDashboard,
-  Wand2,
-} from "lucide-react";
+import { Activity, Boxes, Clock, Database, LayoutDashboard, Wand2 } from "lucide-react";
 
 export type NavItem = {
   title: string;
@@ -15,43 +8,35 @@ export type NavItem = {
   description: string;
 };
 
-/** Sidebar order is the order an operator works in: what is running, what data exists,
- *  then inference, its output, its quality, and finally governance. */
-export const nav: NavItem[] = [
+export type NavGroup = { title: string; items: NavItem[] };
+
+/** Sidebar order follows an operator's workflow. */
+export const navGroups: NavGroup[] = [
   {
-    title: "Overview",
-    href: "/",
-    icon: LayoutDashboard,
-    description: "Model in production, pipeline state, health, recent activity",
+    title: "Operations",
+    items: [
+      { title: "Overview", href: "/", icon: LayoutDashboard, description: "Served model, pipeline and health" },
+      { title: "Corpus", href: "/corpus", icon: Database, description: "Coverage, validation and triplet yield" },
+    ],
   },
   {
-    title: "Corpus",
-    href: "/corpus",
-    icon: Database,
-    description: "Coverage, gaps, triplet yield, validation state",
+    title: "Workspaces",
+    items: [
+      { title: "Inference", href: "/inference", icon: Wand2, description: "Interpolate a frame pair" },
+      { title: "Timeline", href: "/timeline", icon: Clock, description: "Densified sequence, native and interpolated" },
+    ],
   },
   {
-    title: "Inference",
-    href: "/inference",
-    icon: Wand2,
-    description: "Interpolate a frame pair and inspect the result",
-  },
-  {
-    title: "Timeline",
-    href: "/timeline",
-    icon: Clock,
-    description: "A densified sequence, original against interpolated",
-  },
-  {
-    title: "Evaluation",
-    href: "/evaluation",
-    icon: Activity,
-    description: "Metrics per sensor, regime and gap duration",
-  },
-  {
-    title: "Model",
-    href: "/model",
-    icon: Boxes,
-    description: "Model card, promotion history, lineage",
+    title: "Quality",
+    items: [
+      { title: "Evaluation", href: "/evaluation", icon: Activity, description: "Test metrics per sensor and gap" },
+      { title: "Model", href: "/model", icon: Boxes, description: "Model card, performance, lineage, history" },
+    ],
   },
 ];
+
+export const nav: NavItem[] = navGroups.flatMap((g) => g.items);
+
+export function isActive(pathname: string, href: string): boolean {
+  return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
+}

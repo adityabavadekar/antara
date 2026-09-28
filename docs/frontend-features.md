@@ -14,9 +14,7 @@ Overview · Corpus · Inference · Timeline · Evaluation · Model
 
 ## Shell
 
-Three-tier header: utility strip with high-contrast and theme toggles, then title and
-parent-org line, then route nav. A notice line under the nav carries pipeline status. Footer
-with policy links and a provenance line. Skip link first in DOM.
+Sidebar navigation, as in `shadcn-admin`: brand, the six routes, and the high-contrast and theme toggles at its foot. Beside it, a notice line pinned at the top carries live pipeline status, then the page, then a footer with policy links, tool links and a provenance line. Below the `md` breakpoint the sidebar gives way to a horizontal route bar. Skip link first in DOM.
 
 Routes that show a workspace use three columns (controls left, subject centre, measurements right)
 with either rail collapsible. View state lives in the URL, so any view is shareable.

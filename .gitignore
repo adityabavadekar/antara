@@ -63,3 +63,4 @@ airflow.cfg
 # outside this repo by design (rules-and-decisions.md section 1). Guard against a stray copy.
 chronotir-reference/
 chronotir-backend/
+backups/

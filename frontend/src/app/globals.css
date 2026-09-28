@@ -4,30 +4,23 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Institutional palette, docs/design.md section 3.
-   Flat by rule: no shadows, gradients, glows, blurs or rounded corners. Structure
-   comes from 1px rules and spacing. A government scientific portal reads as
-   credible because it is plain, not because it is styled. */
-@theme {
-  --color-surface: #ffffff;
-  --color-page: #f4f6f8;
-  --color-rule: #e2e6ea;
-
-  --color-ink: #1a1d21;
-  --color-ink-muted: #5c646d;
-
-  --color-primary: #0b3d6b;
-  --color-primary-hover: #0a3357;
-  --color-accent: #ff6b1a;
-  --color-success: #1a7f4b;
-  --color-error: #b3261e;
-
-  --radius-sharp: 2px;
+/* Legacy names (surface, page, rule, ink) alias the shadcn tokens: one source of truth. */
+@theme inline {
+  --color-surface: var(--card);
+  --color-page: var(--muted);
+  --color-rule: var(--border);
+  --color-ink: var(--foreground);
+  --color-ink-muted: var(--muted-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-success: var(--success);
+  --color-error: var(--error);
+  --color-warn: var(--warn);
+  --color-saffron: var(--saffron);
 }
 
 :root {
   color-scheme: light dark;
-  --background: #f4f6f8;
+  --background: #ffffff;
   --foreground: #1a1d21;
   --card: #ffffff;
   --card-foreground: #1a1d21;
@@ -35,35 +28,36 @@
   --popover-foreground: #1a1d21;
   --primary: #0b3d6b;
   --primary-foreground: #ffffff;
-  --secondary: #f4f6f8;
+  --primary-hover: #0a3357;
+  --secondary: #f1f3f5;
   --secondary-foreground: #1a1d21;
   --muted: #f4f6f8;
   --muted-foreground: #5c646d;
-  --accent: #fff1e8;
+  --accent: #f1f3f5;
   --accent-foreground: #1a1d21;
   --destructive: #b3261e;
   --border: #e2e6ea;
-  --input: #e2e6ea;
+  --input: #dce1e6;
   --ring: #0b3d6b;
+  --success: #1a7f4b;
+  --error: #b3261e;
+  /* Warning text: darkened saffron (6.3:1 on white); the bright saffron is kept for marks. */
+  --warn: #9a4a00;
+  --saffron: #ff6b1a;
   --chart-1: #0b3d6b;
   --chart-2: #ff6b1a;
   --chart-3: #1a7f4b;
   --chart-4: #5c646d;
   --chart-5: #b3261e;
-  --radius: 2px;
-  --sidebar: #ffffff;
+  --radius: 0.625rem;
+  --sidebar: #fafbfc;
   --sidebar-foreground: #1a1d21;
   --sidebar-primary: #0b3d6b;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #f4f6f8;
+  --sidebar-accent: #eef1f4;
   --sidebar-accent-foreground: #1a1d21;
   --sidebar-border: #e2e6ea;
   --sidebar-ring: #0b3d6b;
-}
-
-body {
-  background: var(--color-page);
-  color: var(--color-ink);
 }
 
 /* Every metric is read in a column, so digits must not shift width. */
@@ -71,55 +65,37 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Enforce the flat rule rather than trusting review to catch it. Anything that
-   needs a real shadow is the wrong component for this design. */
-* {
-  box-shadow: none !important;
-  text-shadow: none !important;
-  filter: none;
-}
-
-/* Dark theme. Institutional rather than mission-control: a desaturated slate ground, the
-   same 1px-rule structure, and no elevation. Thermal-IR frames are rendered on a dark
-   surround here, so the accent carries emphasis instead of brightness. */
+/* Frames sit on a dark surround, so the accent carries emphasis instead of brightness. */
 .dark {
-  --color-surface: #171a1d;
-  --color-page: #0f1113;
-  --color-rule: #2b3035;
-
-  --color-ink: #e8eaec;
-  --color-ink-muted: #9aa2aa;
-
-  --color-primary: #4a90c2;
-  --color-primary-hover: #5fa3d3;
-  --color-accent: #ff8442;
-  --color-success: #3fa877;
-  --color-error: #e2635b;
-
   --background: #0f1113;
   --foreground: #e8eaec;
-  --card: #171a1d;
+  --card: #141719;
   --card-foreground: #e8eaec;
   --popover: #171a1d;
   --popover-foreground: #e8eaec;
   --primary: #4a90c2;
   --primary-foreground: #0f1113;
+  --primary-hover: #5fa3d3;
   --secondary: #1f2327;
   --secondary-foreground: #e8eaec;
-  --muted: #1f2327;
+  --muted: #1b1f22;
   --muted-foreground: #9aa2aa;
-  --accent: #2a1f18;
+  --accent: #22272b;
   --accent-foreground: #e8eaec;
   --destructive: #e2635b;
   --border: #2b3035;
-  --input: #2b3035;
+  --input: #343a40;
   --ring: #4a90c2;
+  --success: #3fa877;
+  --error: #e2635b;
+  --warn: #ffa066;
+  --saffron: #ff8442;
   --chart-1: #4a90c2;
   --chart-2: #ff8442;
   --chart-3: #3fa877;
   --chart-4: #9aa2aa;
   --chart-5: #e2635b;
-  --sidebar: #171a1d;
+  --sidebar: #121416;
   --sidebar-foreground: #e8eaec;
   --sidebar-primary: #4a90c2;
   --sidebar-primary-foreground: #0f1113;
@@ -129,23 +105,58 @@ body {
   --sidebar-ring: #4a90c2;
 }
 
-/* High contrast composes with either theme. */
-.dark[data-contrast="high"] {
-  --color-page: #000000;
-  --color-surface: #000000;
-  --color-rule: #ffffff;
-  --color-ink: #ffffff;
-  --color-ink-muted: #e8eaec;
-  --color-primary: #7cc0f0;
+/* `data-contrast="high"` on <html>; composes with either theme. */
+[data-contrast="high"] {
+  --primary-hover: #002466;
+  --success: #005a2b;
+  --error: #8c0000;
+  --warn: #7a3800;
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted-foreground: #1a1d21;
+  --border: #000000;
+  --input: #000000;
+  --primary: #00308f;
+  --ring: #000000;
+  --chart-1: #00308f;
+  --chart-4: #1a1d21;
+  --muted: #ffffff;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #000000;
+  --sidebar-border: #000000;
+  --sidebar-accent: #e8eaec;
 }
 
-/* High-contrast toggle: government portals offer this, and it is not decoration. */
-[data-contrast="high"] {
-  --color-page: #ffffff;
-  --color-rule: #000000;
-  --color-ink: #000000;
-  --color-ink-muted: #1a1d21;
-  --color-primary: #00308f;
+.dark[data-contrast="high"] {
+  --primary-hover: #a3d4f5;
+  --success: #6fd6a2;
+  --error: #ff8f87;
+  --warn: #ffc08f;
+  --background: #000000;
+  --foreground: #ffffff;
+  --card: #000000;
+  --popover: #000000;
+  --muted-foreground: #e8eaec;
+  --border: #ffffff;
+  --input: #ffffff;
+  --primary: #7cc0f0;
+  --primary-foreground: #000000;
+  --ring: #ffffff;
+  --chart-1: #7cc0f0;
+  --chart-4: #e8eaec;
+  --muted: #000000;
+  --sidebar: #000000;
+  --sidebar-foreground: #ffffff;
+  --sidebar-border: #ffffff;
+  --sidebar-accent: #1f2327;
+}
+
+/* Rules become thicker focus targets in high contrast. */
+[data-contrast="high"] :focus-visible {
+  outline: 3px solid var(--foreground) !important;
+  outline-offset: 2px;
 }
 
 @theme inline {
@@ -202,5 +213,75 @@ body {
   }
   html {
     @apply font-sans;
+  }
+  /* Data tables read as shadcn tables: a quiet hover on body rows. */
+  tbody > tr {
+    @apply transition-colors hover:bg-muted/50;
+  }
+}
+
+/* Shown only on paper (report headers, resolved link targets). */
+.print-only {
+  display: none;
+}
+
+/* Every animation behind prefers-reduced-motion (design.md section 3). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Print as a plain document: chrome dropped, table rows kept together, links show targets. */
+@media print {
+  @page {
+    margin: 16mm 14mm;
+  }
+  :root,
+  .dark {
+    --background: #ffffff;
+    --foreground: #000000;
+    --card: #ffffff;
+    --muted: #ffffff;
+    --border: #9aa2aa;
+    --muted-foreground: #333333;
+    --primary: #0b3d6b;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 11pt;
+  }
+  .print-hidden,
+  [data-slot="sidebar"],
+  [data-slot="sidebar-gap"] {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+  section,
+  figure,
+  tr {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3 {
+    break-after: avoid;
+  }
+  .print-url[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 9pt;
+    word-break: break-all;
   }
 }

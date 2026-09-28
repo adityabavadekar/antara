@@ -1,18 +1,10 @@
-"""Antara Serving API: temporal densification of geostationary thermal-infrared imagery.
-
-Implemented:
-- GET  /health: Operational health, model backend status, and latency baseline.
-- POST /v1/densify/pair: Core temporal frame synthesis between T0 and T2 (also aliased as /interpolate).
-
-Endpoint Skeletons:
-- POST /v1/densify/series: Skeleton for multi-frame 24h batch densification.
-- GET  /v1/visualize/preview: Skeleton for visual loop and frame animation previews.
-- GET  /v1/model/info: Skeleton for model card, architecture, and lineage parameters.
-"""
-
 from __future__ import annotations
 
 import logging
+import os
+import threading
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 from io import BytesIO
 from itertools import pairwise
@@ -23,15 +15,13 @@ import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from prometheus_client import Counter, Histogram
+from prometheus_client import Counter
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
 
 from antara import __version__
-from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_settings
+from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_params, get_settings
 from antara.serving.inference import (
-    DEFAULT_NORM_MAX_K,
-    DEFAULT_NORM_MIN_K,
     array_to_b64,
     b64_to_array,
     pipeline,
@@ -39,23 +29,12 @@ from antara.serving.inference import (
 
 log = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Global Prometheus Metrics
-# ---------------------------------------------------------------------------
 
 PIXEL_ANOMALY_COUNTER = Counter(
     "invalid_bt_pixel_count",
     "Number of pixels outside the 150-350K valid brightness temperature range",
     ["sensor"],
 )
-INFERENCE_LATENCY = Histogram(
-    "inference_latency_seconds", "Time taken to synthesize the middle frame", ["model_version"]
-)
-
-
-# ---------------------------------------------------------------------------
-# Request Schemas
-# ---------------------------------------------------------------------------
 
 
 class DensifyPairRequest(BaseModel):
@@ -106,11 +85,6 @@ class DensifySeriesRequest(BaseModel):
     )
     output_path: str | None = Field(default=None, description="Optional NetCDF output path")
     index_path: str | None = Field(default=None, description="Index.csv used for frame lookup")
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 def _resolve_array(
@@ -184,30 +158,58 @@ def _resolve_gap_min(req: DensifyPairRequest) -> int | None:
     return resolved_gap
 
 
-# ---------------------------------------------------------------------------
-# Application Factory
-# ---------------------------------------------------------------------------
+def _warm_drift_references() -> None:
+    """Build drift references off the request path; the first GOES check otherwise takes ~10 s."""
+    from antara.serving import routes_ops
+
+    params = get_params()
+    for sensor in params["data"]["sensors"]:
+        try:
+            routes_ops.index_reference(sensor)
+            routes_ops.histogram_reference(sensor, int(params["monitor"]["histogram_bins"]))
+        except Exception as err:
+            log.warning("Drift reference for %s not built: %s", sensor, err)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Opt-in: warming decodes full-disk frames, which a memory-tight host may prefer to defer.
+    if os.getenv("ANTARA_WARM_DRIFT") == "1":
+        threading.Thread(target=_warm_drift_references, name="drift-warmup", daemon=True).start()
+    yield
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
+        lifespan=_lifespan,
         title="Antara API",
         version=__version__,
         summary="Temporal densification of geostationary thermal-infrared imagery",
     )
 
+    # Unset ANTARA_CORS_ORIGIN_REGEX allows any origin (local dev); no cookies, so no credentials.
+    origin_regex = os.getenv("ANTARA_CORS_ORIGIN_REGEX")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=True,
-        allow_methods=["*"],
+        allow_origins=[] if origin_regex else ["*"],
+        allow_origin_regex=origin_regex,
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
         allow_headers=["*"],
     )
 
-    # -----------------------------------------------------------------------
-    # Implemented Endpoints
-    # -----------------------------------------------------------------------
+    from antara.serving.routes_config import router as config_router
+    from antara.serving.routes_corpus import router as corpus_router
+    from antara.serving.routes_ops import router as ops_router
+    from antara.serving.routes_platform import router as platform_router
+    from antara.serving.routes_upload import router as upload_router
+
+    app.include_router(corpus_router)
+    app.include_router(upload_router)
+    app.include_router(ops_router)
+    app.include_router(platform_router)
+    app.include_router(config_router)
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -217,6 +219,7 @@ def create_app() -> FastAPI:
             "version": __version__,
             "model_loaded": True,
             "model_alias": settings.model_alias,
+            "model_version": pipeline.model_version,
             "backend": pipeline.backend,
             "device": pipeline.device_name,
             "latency_baseline_ms": pipeline.latency_baseline_ms,
@@ -238,13 +241,10 @@ def create_app() -> FastAPI:
                 detail=f"Shape mismatch: T0 {arr_t0.shape} vs T2 {arr_t2.shape}",
             )
 
-        # --- PROMETHEUS TRACKING ---
-        # Track anomalous pixels directly from NumPy arrays before inference
         sensor_label = req.sensor or "unknown"
         invalid_t0 = int(np.sum((arr_t0 < 150) | (arr_t0 > 350)))
         invalid_t2 = int(np.sum((arr_t2 < 150) | (arr_t2 > 350)))
         PIXEL_ANOMALY_COUNTER.labels(sensor=sensor_label).inc(invalid_t0 + invalid_t2)
-        # ---------------------------
 
         target: np.ndarray | None = None
         if req.t1_target is not None or req.t1_target_b64 is not None:
@@ -264,15 +264,13 @@ def create_app() -> FastAPI:
             )
             result["sensor"] = req.sensor
             result["gap_min"] = resolved_gap
-            result["model_version"] = f"{settings.model_name}:{settings.model_alias}"
+            result["model_version"] = (
+                pipeline.model_version or f"{settings.model_name}:{settings.model_alias}"
+            )
             return result
         except Exception as exc:
             log.exception("Pair synthesis error")
             raise HTTPException(status_code=500, detail=f"Synthesis failed: {exc}") from exc
-
-    # -----------------------------------------------------------------------
-    # Skeleton Endpoints (Stubs for planned pipeline capabilities)
-    # -----------------------------------------------------------------------
 
     @app.post("/batch/densify")
     @app.post("/v1/densify/series")
@@ -403,10 +401,11 @@ def create_app() -> FastAPI:
             "timestamps": output_timestamps,
             "frames_b64": [array_to_b64(frame) for frame in output_frames],
             "shape": list(first_shape),
-            "model_version": f"{settings.model_name}:{settings.model_alias}",
+            "model_version": pipeline.model_version
+            or f"{settings.model_name}:{settings.model_alias}",
         }
         if req.export_netcdf or strict_batch:
-            import xarray as xr
+            from antara.data.netcdf import DensifiedNetCDF
 
             destination = (
                 Path(req.output_path)
@@ -414,28 +413,18 @@ def create_app() -> FastAPI:
                 else settings.outputs_root
                 / (f"{req.sensor}_{output_timestamps[0].strftime('%Y%m%dT%H%M%SZ')}_15min.nc")
             )
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            dataset = xr.Dataset(
-                {
-                    "brightness_temperature": (
-                        ("time", "y", "x"),
-                        np.stack(output_frames),
-                        {"standard_name": "brightness_temperature", "units": "K"},
-                    )
-                },
-                coords={
-                    "time": [timestamp.replace(tzinfo=None) for timestamp in output_timestamps],
-                    "y": ("y", np.arange(first_shape[0]), {"axis": "Y", "units": "1"}),
-                    "x": ("x", np.arange(first_shape[1]), {"axis": "X", "units": "1"}),
-                },
-                attrs={
-                    "Conventions": "CF-1.10",
-                    "featureType": "timeSeries",
-                    "title": "Antara INSAT brightness-temperature temporal densification",
-                    "sensor": req.sensor,
-                },
-            )
-            dataset.to_netcdf(destination)
+            with DensifiedNetCDF(
+                destination,
+                (int(first_shape[0]), int(first_shape[1])),
+                req.sensor,
+                title="Antara INSAT brightness-temperature temporal densification",
+                attrs={"model_version": response["model_version"]},
+            ) as writer:
+                for i, (timestamp, frame) in enumerate(
+                    zip(output_timestamps, output_frames, strict=True)
+                ):
+                    # Inputs sit at even positions, synthesized middles at odd ones.
+                    writer.append(timestamp, frame, synthesized=i % 2 == 1)
             response["netcdf_path"] = str(destination)
             if strict_batch:
                 response.pop("frames_b64")
@@ -503,45 +492,6 @@ def create_app() -> FastAPI:
             "sensor": sensor,
         }
 
-    @app.get("/v1/model/info")
-    def model_info_skeleton() -> dict[str, Any]:
-        """Skeleton for model card, lineage parameters, and registry state."""
-        return {
-            "status": "skeleton",
-            "model_name": settings.model_name,
-            "model_alias": settings.model_alias,
-            "backend": pipeline.backend,
-            "device": pipeline.device_name,
-            "latency_baseline_ms": pipeline.latency_baseline_ms,
-            "physical_range_k": [BT_PHYSICAL_MIN_K, BT_PHYSICAL_MAX_K],
-            "default_norm_k": [DEFAULT_NORM_MIN_K, DEFAULT_NORM_MAX_K],
-            "supported_sensors": ["goes19", "himawari9", "insat3ds", "insat3dr"],
-        }
-
-    @app.post("/v1/evaluate")
-    def evaluate_skeleton() -> dict[str, Any]:
-        """// TODO: Evaluate candidate checkpoint against holdout window and compute per-gap metrics."""
-        return {
-            "status": "todo",
-            "message": "Evaluation endpoint planned. Needs validation dataset loader.",
-        }
-
-    @app.post("/v1/drift/check")
-    def drift_check_skeleton() -> dict[str, Any]:
-        """// TODO: Statistical drift detection on inference payload distributions."""
-        return {
-            "status": "todo",
-            "message": "Drift monitoring endpoint planned. Awaiting baseline stats hook.",
-        }
-
-    @app.get("/v1/corpus/coverage")
-    def corpus_coverage_skeleton() -> dict[str, Any]:
-        """// TODO: Return detailed temporal coverage and gap lists for frontend corpus page."""
-        return {
-            "status": "todo",
-            "message": "Corpus coverage endpoint planned. Reads local index.csv tables.",
-        }
-
     @app.get("/v1/explain/attribution")
     def explain_attribution_skeleton() -> dict[str, Any]:
         """// TODO: SHAP attribution over physical scene statistics."""
@@ -555,5 +505,4 @@ def create_app() -> FastAPI:
 
 app = create_app()
 
-# Instrument and expose the /metrics endpoint at the very end
 Instrumentator().instrument(app).expose(app)

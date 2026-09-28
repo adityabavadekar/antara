@@ -1,41 +1,167 @@
+# Base stack. No host ports here: docker-compose.override.yml (loaded automatically) publishes
+# them for local development, and docker-compose.prod.yml binds them to 127.0.0.1 behind nginx.
+# Compose appends ports across files, so publishing here would leak into production.
+
+x-limits: &small
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
 services:
   api:
+    <<: *small
     build:
       context: .
       dockerfile: Dockerfile
     image: antara-api
     container_name: antara-api
-    ports:
-      - "8000:8000"
     environment:
       ANTARA_HOST: 0.0.0.0
       ANTARA_PORT: 8000
+      ANTARA_DATA_ROOT: /data
+      ANTARA_OUTPUTS_ROOT: /outputs
+      # Serve whatever version the registry's alias points to; promotion needs no rebuild.
+      ANTARA_MODEL_SOURCE: registry
+      ANTARA_FRAME_CACHE_MB: ${ANTARA_FRAME_CACHE_MB:-512}
+      ANTARA_CORS_ORIGIN_REGEX: ${ANTARA_CORS_ORIGIN_REGEX:-}
+      # Internal: /v1/monitoring/health queries Prometheus server-side.
+      ANTARA_PROMETHEUS_URL: ${ANTARA_PROMETHEUS_URL:-http://prometheus:9090}
+      # Browser-facing links returned by /v1/links, /v1/activity and /v1/model/info; empty = null.
+      ANTARA_MLFLOW_PUBLIC_URL: ${ANTARA_MLFLOW_PUBLIC_URL:-}
+      ANTARA_GRAFANA_PUBLIC_URL: ${ANTARA_GRAFANA_PUBLIC_URL:-}
+      ANTARA_REPO_URL: ${ANTARA_REPO_URL:-https://github.com/adityabavadekar/antara}
+      # Response cache; the API runs without it (no-op) if Redis is down.
+      ANTARA_REDIS_URL: ${ANTARA_REDIS_URL:-redis://redis:6379/0}
+      # Decoded frames persist under /outputs/frame_cache (the api-outputs volume).
+      ANTARA_FRAME_DISK_CACHE_GB: ${ANTARA_FRAME_DISK_CACHE_GB:-4}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_TRACKING_USERNAME: ${MLFLOW_ADMIN_USERNAME:-admin}
+      MLFLOW_TRACKING_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?set MLFLOW_ADMIN_PASSWORD in .env}
+    volumes:
+      - ./data:/data:ro
+      - api-outputs:/outputs
+    mem_limit: 3g
+    depends_on:
+      mlflow:
+        condition: service_healthy
+      redis:
+        condition: service_started
     healthcheck:
       test:
         - CMD
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+  # Response cache only: no persistence, LRU-evicted, internal to the compose network. Host
+  # port 6379 belongs to another project, so local dev publishes 6380 (override file).
+  redis:
+    <<: *small
+    image: redis:7.4-alpine
+    container_name: antara-redis
+    command:
+      - redis-server
+      - --maxmemory
+      - 384mb
+      - --maxmemory-policy
+      - allkeys-lru
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+    mem_limit: 512m
+
+  prometheus:
+    <<: *small
+    image: prom/prometheus:v3.15.0
+    container_name: antara-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=2GB
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+
+  grafana:
+    <<: *small
+    image: grafana/grafana:13.2.2
+    container_name: antara-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_SERVER_ROOT_URL: ${GRAFANA_ROOT_URL:-http://localhost:3005}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 768m
+    depends_on:
+      - prometheus
+
+  postgres:
+    <<: *small
+    image: postgres:17.11-alpine
+    container_name: antara-postgres
+    environment:
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: mlflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mlflow:
+    <<: *small
+    build: docker/mlflow
+    image: antara-mlflow
+    container_name: antara-mlflow
+    environment:
+      MLFLOW_BACKEND_STORE_URI: postgresql://mlflow:${POSTGRES_PASSWORD}@postgres:5432/mlflow
+      MLFLOW_AUTH_DATABASE_URI: postgresql://mlflow:${POSTGRES_PASSWORD}@postgres:5432/mlflow_auth
+      MLFLOW_ARTIFACTS_DESTINATION: ${MLFLOW_ARTIFACTS_DESTINATION:-/mlartifacts}
+      MLFLOW_ADMIN_USERNAME: ${MLFLOW_ADMIN_USERNAME:-admin}
+      MLFLOW_ADMIN_PASSWORD: ${MLFLOW_ADMIN_PASSWORD:?set MLFLOW_ADMIN_PASSWORD in .env}
+      MLFLOW_FLASK_SERVER_SECRET_KEY: ${MLFLOW_FLASK_SERVER_SECRET_KEY:?set MLFLOW_FLASK_SERVER_SECRET_KEY in .env}
+      MLFLOW_ALLOWED_HOSTS: ${MLFLOW_ALLOWED_HOSTS:-localhost,localhost:5000,127.0.0.1:5000,mlflow:5000}
+      MLFLOW_CORS_ALLOWED_ORIGINS: ${MLFLOW_CORS_ALLOWED_ORIGINS:-http://localhost:5000}
+      # The job runner serves GenAI trace scoring, unused here, and costs ~1.4 GB.
+      MLFLOW_SERVER_ENABLE_JOB_EXECUTION: "false"
+    volumes:
+      - mlartifacts:/mlartifacts
+    mem_limit: 1g
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 20s
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: antara-prometheus
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
-    ports:
-      - "9090:9090"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      start_period: 30s
 
-  grafana:
-    image: grafana/grafana:latest
-    container_name: antara-grafana
-    ports:
-      - "3005:3000"
-    environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
-    depends_on:
-      - prometheus
+volumes:
+  pgdata:
+  mlartifacts:
+  prometheus-data:
+  grafana-data:
+  api-outputs:

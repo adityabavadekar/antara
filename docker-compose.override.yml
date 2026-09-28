@@ -1,0 +1,13 @@
+# Local development ports, loaded automatically by `docker compose up`.
+services:
+  api:
+    ports: ["127.0.0.1:8000:8000"]
+  mlflow:
+    ports: ["127.0.0.1:5000:5000"]
+  grafana:
+    ports: ["127.0.0.1:3005:3000"]
+  prometheus:
+    ports: ["127.0.0.1:9090:9090"]
+  redis:
+    # 6379 on the host is another project's Redis.
+    ports: ["127.0.0.1:6380:6379"]

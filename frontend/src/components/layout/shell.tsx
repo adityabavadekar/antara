@@ -1,24 +1,24 @@
-import Link from "next/link";
+import { cookies } from "next/headers";
 
-import { SidebarNav } from "@/components/layout/sidebar-nav";
-import { ThemeToggle } from "@/components/layout/theme-toggle";
+import { AppHeader } from "@/components/layout/app-header";
+import { AppSidebar } from "@/components/layout/app-sidebar";
+import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
+import { TooltipProvider } from "@/components/ui/tooltip";
 
-export function Shell({ children }: { children: React.ReactNode }) {
+/** Sidebar state lives in a cookie so the server renders it as the user left it. */
+export async function Shell({ children }: { children: React.ReactNode }) {
+  const defaultOpen = (await cookies()).get("sidebar_state")?.value !== "false";
   return (
-    <div className="flex min-h-svh">
-      <aside className="hidden w-56 shrink-0 flex-col border-r border-rule bg-surface md:flex">
-        <Link href="/" className="block border-b border-rule px-4 py-4">
-          <span className="text-sm font-semibold tracking-tight text-ink">Antara</span>
-          <span className="mt-0.5 block text-xs text-ink-muted">Temporal densification</span>
-        </Link>
-        <SidebarNav />
-        <div className="mt-auto border-t border-rule p-2">
-          <ThemeToggle />
-        </div>
-      </aside>
-      <main id="main" className="min-w-0 flex-1">
-        {children}
-      </main>
-    </div>
+    <TooltipProvider delayDuration={200}>
+      <SidebarProvider defaultOpen={defaultOpen}>
+        <AppSidebar />
+        <SidebarInset className="min-w-0">
+          <AppHeader />
+          <main id="main" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+            {children}
+          </main>
+        </SidebarInset>
+      </SidebarProvider>
+    </TooltipProvider>
   );
 }

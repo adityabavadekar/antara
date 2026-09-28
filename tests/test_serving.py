@@ -1,5 +1,3 @@
-"""Tests verifying Antara FastAPI serving and inference endpoints."""
-
 from __future__ import annotations
 
 import csv
@@ -158,7 +156,6 @@ def test_skeleton_endpoints_respond() -> None:
     app = create_app()
     client = TestClient(app)
 
-    # Series skeleton
     resp = client.post("/v1/densify/series", json={"sensor": "insat3ds", "export_netcdf": True})
     assert resp.status_code == 200
     assert resp.json()["status"] == "skeleton"
@@ -350,12 +347,11 @@ def test_preview_animation_uses_index(tmp_path: Path) -> None:
     assert resp.headers["content-type"] == "image/png"
     assert resp.content[:8] == b"\x89PNG\r\n\x1a\n"
 
-    # Preview skeleton
     resp = client.get("/v1/visualize/preview?sensor=himawari9")
     assert resp.status_code == 200
     assert resp.json()["status"] == "skeleton"
 
-    # Model info skeleton
+    # Model info reports the served model even when the registry is unreachable
     resp = client.get("/v1/model/info")
     assert resp.status_code == 200
-    assert resp.json()["status"] == "skeleton"
+    assert resp.json()["serving"]["backend"]

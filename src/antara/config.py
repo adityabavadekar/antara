@@ -1,8 +1,4 @@
-"""Settings, physical constants and `params.yaml` access.
-
-Environment holds deployment concerns; `params.yaml` holds anything a DVC stage hashes, so
-changing a server address does not invalidate the corpus.
-"""
+"""Settings (deployment concerns) and `params.yaml` (anything a DVC stage hashes)."""
 
 from __future__ import annotations
 
@@ -22,11 +18,7 @@ KAGGLE_INPUT = Path("/kaggle/input")
 
 
 def detect_environment() -> str:
-    """`kaggle`, `container`, or `local`.
-
-    Explicit `ANTARA_ENVIRONMENT` wins. Otherwise the same command works unchanged in all
-    three places, which is the point: nothing should need remembering per environment.
-    """
+    """`kaggle`, `container`, or `local`; `ANTARA_ENVIRONMENT` wins."""
     if env := os.environ.get("ANTARA_ENVIRONMENT"):
         return env
     if KAGGLE_WORKING.is_dir() or os.environ.get("KAGGLE_KERNEL_RUN_TYPE"):
@@ -37,11 +29,7 @@ def detect_environment() -> str:
 
 
 def find_params() -> Path:
-    """Locate `params.yaml` without being told where it is.
-
-    Installed on Kaggle, `REPO_ROOT` points into site-packages while the real file sits under
-    /kaggle/working or an attached input.
-    """
+    """Locate `params.yaml`; once installed on Kaggle, `REPO_ROOT` points into site-packages."""
     for candidate in (
         REPO_ROOT / "params.yaml",
         Path.cwd() / "params.yaml",
@@ -54,10 +42,7 @@ def find_params() -> Path:
 
 
 def default_root() -> Path:
-    """Writable base for data and outputs.
-
-    `REPO_ROOT` is wrong once installed: on Kaggle that is site-packages, lost at session end.
-    """
+    """Writable base for data and outputs; `REPO_ROOT` is site-packages once installed."""
     env = detect_environment()
     if env == "kaggle":
         return KAGGLE_WORKING
@@ -126,6 +111,22 @@ class Settings(BaseSettings):
 
     api_base_url: str = Field(default="http://127.0.0.1:8000")
 
+    # Browser-facing links; unset means not published and the API answers null.
+    mlflow_public_url: str | None = None
+    grafana_public_url: str | None = None
+    repo_url: str = "https://github.com/adityabavadekar/antara"
+    # Internal only: the API queries it server-side for /v1/monitoring/health.
+    prometheus_url: str | None = None
+    # Response cache (env ANTARA_REDIS_URL); unset means no caching, never an error.
+    redis_url: str | None = None
+
+
+def public_url(value: str | None) -> str | None:
+    """A configured URL without its trailing slash, or None when unset or blank."""
+    if value is None or not value.strip():
+        return None
+    return value.strip().rstrip("/")
+
 
 @lru_cache
 def get_settings() -> Settings:
@@ -134,7 +135,6 @@ def get_settings() -> Settings:
 
 @lru_cache
 def get_params() -> dict[str, Any]:
-    """Load `params.yaml`, the shared contract between DVC, Airflow and the Kaggle launcher."""
     path = get_settings().params_path
     with path.open() as fh:
         loaded = yaml.safe_load(fh)

@@ -30,6 +30,35 @@ data:
     himawari9: 1.0
     insat3ds: 3.0
 
+  sensor_labels:
+    goes19: GOES-19
+    himawari9: Himawari-9
+    insat3ds: INSAT-3DS
+
+# Served by GET /v1/config.
+display:
+  # Must match render.py THERMAL_V*_K / ERROR_V*_K (tested).
+  bt_display_k: [180.0, 330.0]
+  error_display_k: [0.0, 15.0]
+  legend_ticks_k: [180, 210, 240, 273.15, 300, 330]
+  legend_zones_k:
+    - {from_k: 180, to_k: 210, label: Severe cores}
+    - {from_k: 210, to_k: 240, label: "Deep convection, cirrus"}
+    - {from_k: 240, to_k: 273.15, label: Mid and low cloud}
+    - {from_k: 273.15, to_k: 330, label: "Ocean, land surface"}
+  # First match wins; below_k: null is the catch-all.
+  bt_classes:
+    - {below_k: 150, label: Space or off-disk}
+    - {below_k: 210, label: Overshooting top or severe core}
+    - {below_k: 225, label: Deep convective cloud}
+    - {below_k: 240, label: High cirrus}
+    - {below_k: 260, label: Mid-level cloud}
+    - {below_k: 273.15, label: "Low cloud, below freezing"}
+    - {below_k: 295, label: Ocean or marine boundary layer}
+    - {below_k: null, label: Warm land surface}
+  crop_sizes: [256, 384, 512]
+  crop_default: 512
+
 ingest:
   store_dtype: float16
   min_free_gb: 2.0
@@ -78,25 +107,29 @@ triplets:
   condition_on_gap: true
 
 train:
-  arch: a1_pyramid  # a1_pyramid | a2_field | a3_advect
+  arch: gap_unet  # gap_unet is implemented; a1_pyramid | a2_field | a3_advect are planned
   seed: 42
-  epochs: 100
-  batch_size: 8
-  lr: 2.0e-4
+  epochs: 30
+  steps_per_epoch: 300
+  batch_size: 16
+  lr: 2.0e-3
   optimizer: adamw
   weight_decay: 1.0e-4
-  scheduler: cosine
-  warmup_epochs: 3
+  scheduler: onecycle
+  pct_start: 0.1
+  grad_clip_norm: 1.0
   amp: true
-  early_stop_patience: 15
+  early_stop_patience: 8
 
   loss:
-    charbonnier: 1.0
-    census: 0.1
-    flow_smoothness: 0.05
-    advect: 0.0  # A3 sweep axis; 0.0 makes A3 equivalent to A1
+    l1: 1.0
+    ssim: 0.2
+    gradient: 0.1
 
 model:
+  gap_unet:
+    width: 32
+    residual_scale: 0.25
   a1_pyramid:
     pyramid_levels: 4
     base_channels: 32
