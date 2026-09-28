@@ -91,7 +91,9 @@ def build_frame_cache(
     convert = partial(_convert, cfg=cfg, input_root=input_root, pool=pool)
     if workers > 1:
         # forkserver, not fork: torch has started threads, and forking those can deadlock.
-        with mp.get_context("forkserver").Pool(workers) as p:
+        # Windows has neither, only spawn.
+        method = "forkserver" if "forkserver" in mp.get_all_start_methods() else "spawn"
+        with mp.get_context(method).Pool(workers) as p:
             results = list(p.imap_unordered(convert, jobs, chunksize=2))
     else:
         results = [convert(job) for job in jobs]
