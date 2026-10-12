@@ -124,8 +124,11 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def client(data_root: Path) -> TestClient:
+    from antara.serving import runs
+
     app = FastAPI()
     app.include_router(router)
+    app.include_router(runs.router)
     return TestClient(app)
 
 
@@ -155,7 +158,8 @@ def test_coverage_counts(client: TestClient) -> None:
     assert s["gaps"][0]["minutes"] == 60.0 and s["gaps"][0]["missing"] == 1
     # 20 and 40 min have no truth slot at a 30-min cadence, so they are omitted.
     assert s["triplets_by_gap"] == {"60": 3}
-    assert s["bt_mean_k"] == pytest.approx(253.0)
+    # Space (180 K in INSAT's index stats) is removed, so the mean is above the raw 253.0 K.
+    assert s["space_corrected"] is True and s["bt_mean_k"] > 253.0
     assert len(s["series"]) == 7
     assert set(s["series"][0]) == {"t", "bt_mean_k", "cloud_fraction_240k"}
 
@@ -369,3 +373,61 @@ def test_quantize_bt_round_trips_within_a_step() -> None:
     assert abs(back[0, 0] - 200.0) <= step / 2 + 1e-6
     assert abs(back[1, 0] - 255.5) <= step / 2 + 1e-6
     assert codes[1, 1] == 255
+
+
+def test_interpolate_indexed_provenance_and_run_history(client: TestClient) -> None:
+    r = client.post(
+        "/v1/interpolate/indexed",
+        json={"sensor": "insat3ds", "t0": "2026-09-10T00:30:00Z", "gap_min": 60, "size": 128},
+    )
+    prov = r.json()["provenance"]
+    assert [f["role"] for f in prov["frames"]] == ["T0", "T1 model", "T1", "T2"]
+    t0 = prov["frames"][0]
+    assert t0["file"].endswith(".h5") and t0["path"] and t0["timestamp"] == r.json()["t0"]
+    assert t0["dataset"].endswith("antara-insat3ds-frames")
+    assert prov["triplet"]["truth"] is True and len(prov["triplet"]["steps"]) == 5
+    assert {c["check"] for c in prov["validation"]} >= {
+        "Gap",
+        "Cadence",
+        "Same grid",
+        "T0 BT range",
+    }
+    assert prov["geo"]["nominal"] is True and prov["geo"]["projection"]["sub_lon_deg"] == 82.0
+
+    listed = client.get("/v1/runs").json()["items"]
+    assert listed[0]["id"] == r.headers["X-Run-Id"]
+    assert listed[0]["sensor"] == "insat3ds" and listed[0]["ssim"] is not None
+    again = client.get(f"/v1/runs/{listed[0]['id']}").json()
+    assert again["t0"] == r.json()["t0"]
+    assert client.delete("/v1/runs").json()["deleted"] >= 1
+    assert client.get("/v1/runs").json()["items"] == []
+
+
+def test_latlon_centre_resolves_on_the_sensor_grid(client: TestClient) -> None:
+    from antara.serving.routes_corpus import latlon_center
+
+    r, c = latlon_center("insat3ds", "0,82")
+    assert abs(r - (SIZE - 1) / 2) <= 1 and abs(c - (SIZE - 1) / 2) <= 1
+    bad = client.get("/v1/timeline/insat3ds", params={"latlon": "0,-100"})
+    assert bad.status_code == 422 and "not visible" in bad.json()["detail"]
+
+
+def test_nowcast_returns_alerts_and_geojson(client: TestClient) -> None:
+    r = client.get("/v1/nowcast/insat3ds", params={"count": 4, "size": 128})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert set(body) >= {"alerts", "counts", "geojson", "window", "latest", "thresholds"}
+    assert body["geojson"]["type"] == "FeatureCollection"
+    assert body["counts"]["warning"] + body["counts"]["watch"] == len(body["alerts"])
+    assert body["latest"]["array"]["width"] > 0
+    assert all(a["time"].endswith("Z") for a in body["alerts"])
+
+
+def test_nowcast_regions_summarise_each_visible_region(client: TestClient) -> None:
+    r = client.get("/v1/nowcast/insat3ds/regions", params={"count": 3})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["regions"] and all("label" in g for g in body["regions"])
+    ok = [g for g in body["regions"] if "counts" in g]
+    assert ok and all(len(g["top"]) <= 3 for g in ok)
+    assert body["totals"]["warning"] == sum(g["counts"]["warning"] for g in ok)

@@ -3,37 +3,58 @@ data:
   ingest_order: [goes19, himawari9, insat3ds]
   windows:
     - name: premonsoon_convection_n_india
-      start: 2026-04-18
-      end: 2026-04-23
+      start: "2026-04-18"
+      end: "2026-04-23"
       regime: convective
     - name: severe_convection_e_india
-      start: 2026-05-12
-      end: 2026-05-17
+      start: "2026-05-12"
+      end: "2026-05-17"
       regime: convective
     - name: cyclone_ditwah_bob
-      start: 2025-11-26
-      end: 2025-12-04
+      start: "2025-11-26"
+      end: "2025-12-04"
       regime: cyclone
 
   bands:
     goes19: C13
     himawari9: B13
     insat3ds: TIR1
+    insat3dr: TIR1
 
   cadence_min:
     goes19: 10
     himawari9: 10
     insat3ds: 30
+    insat3dr: 30
 
   cadence_tolerance_min:
     goes19: 2.5
     himawari9: 1.0
     insat3ds: 3.0
+    insat3dr: 3.0
 
   sensor_labels:
     goes19: GOES-19
     himawari9: Himawari-9
     insat3ds: INSAT-3DS
+    insat3dr: INSAT-3DR
+
+  # Nominal fixed grids for geolocation (CGMS geostationary projection). Stored frames keep no
+  # navigation, so coordinates are nominal: good to a few km, not for retrieval.
+  geos:
+    goes19: {sub_lon_deg: -75.2, step_urad: 56.0, native_px: 5424}
+    himawari9: {sub_lon_deg: 140.7, step_urad: 55.89, native_px: 5500}
+    insat3ds: {sub_lon_deg: 82.0, step_urad: 111.77, native_px: 2816}
+    insat3dr: {sub_lon_deg: 74.0, step_urad: 111.77, native_px: 2816}
+
+  # INSAT-3DR scans at :15 and :45, the midpoints of INSAT-3DS: a real 15-minute truth for INSAT.
+  # Validation only; not trained on or served.
+  cross_validation:
+    sensor: insat3ds
+    truth: insat3dr
+
+  # Where each sensor's frames are published.
+  dataset_url: "https://www.kaggle.com/datasets/pad1tya/antara-{sensor}-frames"
 
 # Served by GET /v1/config.
 display:
@@ -58,6 +79,24 @@ display:
     - {below_k: null, label: Warm land surface}
   crop_sizes: [256, 384, 512]
   crop_default: 512
+  # Named crop centres offered in the UI; a sensor lists the ones it can see.
+  regions:
+    - {id: central-india, label: Central India, lat: 22.0, lon: 79.0}
+    - {id: bay-of-bengal, label: Bay of Bengal, lat: 15.0, lon: 88.0}
+    - {id: arabian-sea, label: Arabian Sea, lat: 15.0, lon: 65.0}
+    - {id: himalaya, label: Himalaya, lat: 30.5, lon: 80.0}
+    - {id: northeast-india, label: Northeast India, lat: 26.0, lon: 92.5}
+    - {id: peninsula, label: Southern Peninsula, lat: 12.0, lon: 77.5}
+    - {id: sri-lanka, label: Sri Lanka and Maldives, lat: 6.0, lon: 78.0}
+    - {id: florida, label: Florida Straits, lat: 25.0, lon: -80.0}
+    - {id: gulf-of-mexico, label: Gulf of Mexico, lat: 25.0, lon: -90.0}
+    - {id: kyushu, label: "Kyushu, Japan", lat: 32.0, lon: 131.0}
+    - {id: south-china-sea, label: South China Sea, lat: 15.0, lon: 115.0}
+  # Where a crop is centred when none is given; nominal geolocation, see data.geos.
+  default_region:
+    goes19: {lat: 25.0, lon: -80.0, label: Florida Straits}
+    himawari9: {lat: 32.0, lon: 131.0, label: "Kyushu, Japan"}
+    insat3ds: {lat: 22.0, lon: 79.0, label: Central India}
 
 ingest:
   store_dtype: float16
@@ -98,7 +137,7 @@ features:
 
 split:
   mode: event_window_chronological
-  ratios: {train: 0.70, val: 0.15, test: 0.15}
+  ratios: {train: 0.70, val: 0.10, test: 0.20}
   min_windows_per_sensor_per_split: 1
 
 triplets:
@@ -107,7 +146,7 @@ triplets:
   condition_on_gap: true
 
 train:
-  arch: gap_unet  # gap_unet is implemented; a1_pyramid | a2_field | a3_advect are planned
+  arch: gap_unet  # gap_unet | a1_pyramid | rife; a2_field and a3_advect are planned
   seed: 42
   epochs: 30
   steps_per_epoch: 300
@@ -130,11 +169,16 @@ model:
   gap_unet:
     width: 32
     residual_scale: 0.25
-  a1_pyramid:
-    pyramid_levels: 4
+  a1_pyramid:  # train with lr 5e-4: at 2e-3 the flow diverged (round 2, e9)
+    pyramid_levels: 3
     base_channels: 32
-    corr_radius: 4
     explicit_occlusion: true
+    width: 32  # refinement U-Net
+    residual_scale: 0.25
+  rife:  # pretrained RIFE v4.26 (hzwer/RIFE on Hugging Face); fine-tune with lr 1e-4
+    width: 32  # unused; RIFE's widths are fixed by its checkpoint
+    residual_scale: 0.0
+    weights: null  # path to flownet.pkl; null trains from scratch
   a2_field:
     latent_dim: 128
     time_encoding_freqs: 8
@@ -156,6 +200,19 @@ promote:
   challenger_alias: challenger
   champion_alias: champion
   require_approval_tag: true
+
+# Rapid cloud-top cooling alerts on densified sequences (antara.nowcast).
+nowcast:
+  cooling_k_per_15min: 6.0  # cooling at least this fast flags a cell (K per 15 min)
+  max_bt_k: 250.0  # ...when the top is already this cold
+  deep_bt_k: 221.0  # colder than this is deep convection: a warning
+  strong_cooling_k_per_15min: 10.0  # cooling this fast is a warning at any temperature
+  min_pixels: 6
+  max_cloud_speed_mps: 30.0  # motion a cell may have; faster apparent cooling is real cooling
+  frames: 6  # native frames per run, densified in between
+  size: 512
+  # The home-page storm watch covers these regions (when the sensor sees them).
+  watch_regions: [central-india, bay-of-bengal, arabian-sea, himalaya, northeast-india, peninsula, sri-lanka]
 
 monitor:
   drift_test: ks

@@ -1,72 +1,55 @@
 "use client";
 
-import { Contrast, Monitor, Moon, Sun } from "lucide-react";
+import { Contrast, Moon, Sun } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { CONTRAST_KEY } from "@/lib/contrast";
+import { cn } from "@/lib/utils";
+
+const noopSubscribe = () => () => {};
+
+export function ThemeMenu() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  const dark = mounted && resolvedTheme === "dark";
+  const label = dark ? "Switch to light theme" : "Switch to dark theme";
+  return (
+    <Button variant="ghost" size="icon" className="rounded-full" aria-label={label} title={label} onClick={() => setTheme(dark ? "light" : "dark")}>
+      {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
+    </Button>
+  );
+}
 
 function subscribeContrast(cb: () => void) {
   const obs = new MutationObserver(cb);
   obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-contrast"] });
   return () => obs.disconnect();
 }
+
 const readContrast = () => document.documentElement.dataset.contrast === "high";
-const noopSubscribe = () => () => {};
 
-/** High contrast sets `data-contrast="high"` on <html> (tokens in globals.css). */
-export function ThemeMenu() {
-  const { theme, setTheme, resolvedTheme } = useTheme();
-  const mounted = useSyncExternalStore(noopSubscribe, () => true, () => false);
+export function ContrastToggle() {
   const high = useSyncExternalStore(subscribeContrast, readContrast, () => false);
-
-  function setContrast(next: boolean) {
-    if (next) document.documentElement.dataset.contrast = "high";
-    else delete document.documentElement.dataset.contrast;
-    try {
-      localStorage.setItem(CONTRAST_KEY, next ? "high" : "normal");
-    } catch {
-      // Storage blocked: the mode still applies for this page view.
-    }
-  }
-
-  const Icon = mounted && resolvedTheme === "dark" ? Moon : Sun;
+  const label = high ? "Turn off high contrast" : "Turn on high contrast";
   return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="rounded-full" aria-label="Display settings">
-          <Icon aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-44">
-        <DropdownMenuLabel className="text-xs text-muted-foreground">Theme</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={mounted ? theme : undefined} onValueChange={setTheme}>
-          <DropdownMenuRadioItem value="light">
-            <Sun aria-hidden /> Light
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark">
-            <Moon aria-hidden /> Dark
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="system">
-            <Monitor aria-hidden /> System
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuCheckboxItem checked={high} onCheckedChange={(v) => setContrast(v === true)}>
-          <Contrast aria-hidden /> High contrast
-        </DropdownMenuCheckboxItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <Button
+      variant="ghost"
+      size="icon"
+      className={cn("rounded-full", high && "bg-accent text-accent-foreground")}
+      aria-label={label}
+      aria-pressed={high}
+      title={label}
+      onClick={() => {
+        if (high) delete document.documentElement.dataset.contrast;
+        else document.documentElement.dataset.contrast = "high";
+        try {
+          localStorage.setItem(CONTRAST_KEY, high ? "normal" : "high");
+        } catch {}
+      }}
+    >
+      <Contrast aria-hidden />
+    </Button>
   );
 }

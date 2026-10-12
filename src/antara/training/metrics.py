@@ -13,6 +13,8 @@ from antara.training.config import TrainConfig
 from antara.training.losses import LossComputer, ssim
 
 EVAL_BATCH = 32
+# Share of a crop colder than the cloud threshold for it to count as convective.
+CONVECTIVE_FRACTION = 0.1
 
 
 def dice(pred: Tensor, gt: Tensor, threshold_norm: float) -> Tensor:
@@ -30,14 +32,21 @@ def score(pred: Tensor, gt: Tensor, blend: Tensor, cfg: TrainConfig) -> dict[str
     err = (pred - gt) * scale
     rmse = torch.sqrt((err**2).mean(dim=(1, 2, 3)))
     threshold = (cfg.cloud_threshold_k - cfg.norm_min_k) / scale
-    return {
+    s = ssim(pred, gt)
+    out = {
         "l1_k": float(err.abs().mean()),
         "rmse_k": float(rmse.mean()),
         "psnr": float((20 * torch.log10(scale / rmse.clamp_min(1e-6))).mean()),
-        "ssim": float(ssim(pred, gt).mean()),
+        "ssim": float(s.mean()),
         f"dice_{int(cfg.cloud_threshold_k)}k": float(dice(pred, gt, threshold).mean()),
         "residual_k": float(((pred - blend) * scale).abs().mean()),
     }
+    # Clear-sky crops are easy for any method; score the convective ones separately.
+    active = (gt < threshold).float().mean(dim=(1, 2, 3)) >= CONVECTIVE_FRACTION
+    if active.any():
+        out["l1_k_convective"] = float(err[active].abs().mean())
+        out["ssim_convective"] = float(s[active].mean())
+    return out
 
 
 @torch.no_grad()

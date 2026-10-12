@@ -1,9 +1,12 @@
 /** Uploads use XMLHttpRequest because `fetch` cannot report upload progress. */
 
+import type { CropGeo } from "@/lib/geo";
 import {
   API_BASE,
   ApiError,
   apiDetail,
+  authHeaders,
+  signInAgain,
   type BtArray,
   type Crop,
   type FrameMetrics,
@@ -64,7 +67,34 @@ export type InterpolateResult = {
   total_ms?: number;
   backend: string;
   model_version: string;
-  source?: "upload" | "indexed";
+  source?: "upload" | "indexed" | "index";
+  provenance?: Provenance | null;
+};
+
+export type ProvenanceFrame = {
+  role: string;
+  kind: string;
+  timestamp: string | null;
+  granule?: string | null;
+  file?: string | null;
+  path?: string | null;
+  dataset?: string | null;
+  sha256?: string | null;
+  shape?: string | null;
+  band?: string | null;
+  calibration?: string | null;
+  format?: string | null;
+  variable?: string | null;
+  disk_bt_mean_k?: number | null;
+  disk_cloud_fraction_240k?: number | null;
+};
+
+export type Provenance = {
+  sensor: string | null;
+  frames: ProvenanceFrame[];
+  triplet: { rule: string; steps: string[]; truth: boolean };
+  validation: { check: string; ok: boolean; detail: string }[];
+  geo: CropGeo | null;
 };
 
 export type IndexedRequest = {
@@ -72,6 +102,8 @@ export type IndexedRequest = {
   t0: string;
   gap_min: number;
   center: [number, number] | null;
+  /** Used by the API when `center` is null. */
+  center_latlon?: [number, number] | null;
   size: number;
   include_arrays?: boolean;
 };
@@ -113,10 +145,12 @@ export function postMultipart<T>(
   form: FormData,
   opts: { onUpload?: (p: Progress) => void; signal?: AbortSignal } = {},
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
+  return authHeaders().then(
+    (headers) =>
+      new Promise<T>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE}${path}`);
-    xhr.setRequestHeader("Accept", "application/json");
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) =>
       opts.onUpload?.({ loaded: e.loaded, total: e.lengthComputable ? e.total : null });
     xhr.onload = () => {
@@ -128,6 +162,7 @@ export function postMultipart<T>(
         }
         return;
       }
+      if (xhr.status === 401) void signInAgain();
       const detail = parseDetail(xhr.responseText);
       reject(new ApiError(`POST ${path} returned ${xhr.status}${detail ? `: ${detail}` : ""}`, xhr.status));
     };
@@ -135,7 +170,8 @@ export function postMultipart<T>(
     xhr.onabort = () => reject(new DOMException("Aborted", "AbortError"));
     opts.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     xhr.send(form);
-  });
+      }),
+  );
 }
 
 export function inspectFrame(file: File, opts: { onUpload?: (p: Progress) => void; signal?: AbortSignal } = {}) {
@@ -179,10 +215,15 @@ export async function downloadFile(
 ): Promise<string> {
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, cache: "no-store" });
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers: await authHeaders(init.headers),
+      cache: "no-store",
+    });
   } catch {
     throw new ApiError(`${init.method ?? "GET"} ${path}: API unreachable at ${API_BASE}`, 0);
   }
+  if (res.status === 401) await signInAgain();
   if (!res.ok) {
     const detail = parseDetail(await res.text().catch(() => ""));
     throw new ApiError(`${init.method ?? "GET"} ${path} returned ${res.status}${detail ? `: ${detail}` : ""}`, res.status);
@@ -242,11 +283,13 @@ export type TimelineQuery = {
   start: string | null;
   count: number;
   size: number;
+  latlon?: string | null;
 };
 
 export function exportTimeline(q: TimelineQuery, format: "gif" | "nc", onProgress?: (p: Progress) => void) {
   const params = new URLSearchParams({ format, count: String(q.count), size: String(q.size) });
   if (q.start) params.set("start", q.start);
+  if (q.latlon) params.set("latlon", q.latlon);
   return downloadFile(
     `/v1/timeline/${encodeURIComponent(q.sensor)}/export?${params}`,
     { method: "GET" },

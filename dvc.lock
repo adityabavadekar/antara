@@ -1,0 +1,35 @@
+schema: '2.0'
+stages:
+  validate@goes19:
+    cmd: antara validate goes19
+    deps:
+    - path: data/frames/goes19/index.csv
+      hash: md5
+      md5: 6433b162286f2af605d7dda96b4455d4
+      size: 145213
+    - path: src/antara/data/validate.py
+      hash: md5
+      md5: 3bae634b44f37df6370f866738fafc01
+      size: 5412
+  validate@himawari9:
+    cmd: antara validate himawari9
+    deps:
+    - path: data/frames/himawari9/index.csv
+      hash: md5
+      md5: c5f6f49f5c9ae16ac881cb6d3cebb383
+      size: 112622
+    - path: src/antara/data/validate.py
+      hash: md5
+      md5: 3bae634b44f37df6370f866738fafc01
+      size: 5412
+  validate@insat3ds:
+    cmd: antara validate insat3ds
+    deps:
+    - path: data/frames/insat3ds/index.csv
+      hash: md5
+      md5: f4c629b1f977cc3c9d64940e8726d0ef
+      size: 100045
+    - path: src/antara/data/validate.py
+      hash: md5
+      md5: 3bae634b44f37df6370f866738fafc01
+      size: 5412

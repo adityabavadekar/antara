@@ -1,7 +1,20 @@
 "use client";
 
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Keyboard, Pause, Play, RefreshCw } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  Download,
+  Keyboard,
+  MapIcon,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RefreshCw,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { LabeledSelect } from "@/components/layout/labeled-select";
 import { Panel, Unavailable } from "@/components/layout/panel";
@@ -9,19 +22,30 @@ import { Status } from "@/components/layout/status";
 import { ColormapLegend } from "@/components/thermal/colormap-legend";
 import { FrameKind } from "@/components/thermal/frame-kind";
 import { ThermalImage } from "@/components/thermal/thermal-image";
+import { BordersLayer, InView, countryAt, flag } from "@/components/thermal/places";
+import { decodeBtArray, kelvinAt, kelvinToCelsius } from "@/components/thermal/colormap";
+import { ProbeSurface, TirCanvas, ZOOM_IDENTITY, type ProbePoint, type ZoomView } from "@/components/thermal/tir-canvas";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiDetail, errorMessage, type SensorFrames, type Timeline, type TimelineFrame } from "@/lib/api";
 import { exportTimeline, fmtLocal, isMissingEndpoint, progressText, type Progress } from "@/lib/api-workspace";
 import { useConfig, useSensorLabel } from "@/components/config-provider";
-import { defaultSensor } from "@/lib/config";
+import { classifyTemperature, defaultSensor } from "@/lib/config";
+import { fmtLatLon, latLon } from "@/lib/geo";
 import { fmtClock, fmtNum, fmtTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { ProgressLine } from "@/features/inference/components/progress-line";
 import { WorkspaceColumns } from "@/features/inference/components/workspace-columns";
 import { intParam, oneOf } from "@/features/inference/lib/params";
 import { useUrlState } from "@/features/inference/lib/url-state";
-import { TickRail } from "@/features/timeline/components/tick-rail";
 
 const COUNTS = [4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
 /** Fixed so native-only and densified playback span the same time, isolating smoothness. */
@@ -29,11 +53,17 @@ const RATES = [30, 60, 120, 240] as const;
 const LATEST = "__latest__";
 
 export type Cadence = "native" | "dense";
-type Query = { sensor: string; start: string | null; count: number; size: number };
+type Query = { sensor: string; start: string | null; count: number; size: number; region: string | null };
 type Loaded = { key: string; data: Timeline | null; error: string | null };
 type FramesList = { sensor: string; times: string[]; error: string | null };
 
-const keyOf = (q: Query) => `${q.sensor}|${q.start ?? ""}|${q.count}|${q.size}`;
+const keyOf = (q: Query) => `${q.sensor}|${q.start ?? ""}|${q.count}|${q.size}|${q.region ?? ""}`;
+
+/** `lat,lon` of a named region the sensor offers; null means the sensor's default centre. */
+function regionLatLon(cfg: ReturnType<typeof useConfig>, q: Pick<Query, "sensor" | "region">): string | null {
+  const r = cfg.sensors.find((s) => s.id === q.sensor)?.regions?.find((x) => x.id === q.region);
+  return r ? `${r.lat},${r.lon}` : null;
+}
 
 export function TimelinePlayer({ params }: { params: Record<string, string> }) {
   const sensorLabel = useSensorLabel();
@@ -45,6 +75,7 @@ export function TimelinePlayer({ params }: { params: Record<string, string> }) {
     start: params.start && !Number.isNaN(Date.parse(params.start)) ? params.start : null,
     count: intParam(params.count, COUNTS) ?? 6,
     size: intParam(params.size, crop.sizes) ?? crop.timeline_default,
+    region: params.region ?? null,
   };
   const [draft, setDraft] = useState<Query>(initialQuery);
   const [query, setQuery] = useState<Query>(initialQuery);
@@ -64,13 +95,15 @@ export function TimelinePlayer({ params }: { params: Record<string, string> }) {
     let live = true;
     const q = new URLSearchParams({ count: String(query.count), size: String(query.size) });
     if (query.start) q.set("start", query.start);
+    const latlon = regionLatLon(cfg, query);
+    if (latlon) q.set("latlon", latlon);
     apiDetail<Timeline>(`/v1/timeline/${encodeURIComponent(query.sensor)}?${q}`)
       .then((data) => live && setLoaded({ key: reqKey, data, error: null }))
       .catch((e) => live && setLoaded({ key: reqKey, data: null, error: errorMessage(e) }));
     return () => {
       live = false;
     };
-  }, [query, reqKey]);
+  }, [query, reqKey, cfg]);
 
   useEffect(() => {
     let live = true;
@@ -126,8 +159,23 @@ export function TimelinePlayer({ params }: { params: Record<string, string> }) {
           id="tl-sensor"
           label="Sensor"
           value={draft.sensor}
-          onValueChange={(v) => setDraft((d) => ({ ...d, sensor: v, start: null }))}
+          onValueChange={(v) => setDraft((d) => ({ ...d, sensor: v, start: null, region: null }))}
           options={sensors.map((s) => ({ value: s.id, label: sensorLabel(s.id) }))}
+        />
+        <LabeledSelect
+          id="tl-region"
+          label="Region"
+          value={draft.region ?? "default"}
+          onValueChange={(v) => setDraft((d) => ({ ...d, region: v === "default" ? null : v }))}
+          options={(() => {
+            const info = sensors.find((x) => x.id === draft.sensor);
+            return [
+              { value: "default", label: `${info?.default_region?.label ?? "Frame centre"} (default)` },
+              ...(info?.regions ?? [])
+                .filter((r) => r.label !== info?.default_region?.label)
+                .map((r) => ({ value: r.id, label: r.label })),
+            ];
+          })()}
         />
         <LabeledSelect
           id="tl-start"
@@ -179,7 +227,7 @@ export function TimelinePlayer({ params }: { params: Record<string, string> }) {
   const frameCount = data?.frames.length ?? 0;
 
   return (
-    <div>
+    <div className="lg:h-full">
       {data && frameCount ? (
         <Player
           key={loaded?.key}
@@ -346,6 +394,22 @@ function Player({
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [borders, setBorders] = useState(true);
+  const places = data.geo?.places ?? null;
+  const fullscreen = useSyncExternalStore(
+    subscribeFullscreen,
+    () => document.fullscreenElement !== null && document.fullscreenElement === rootRef.current,
+    () => false,
+  );
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await rootRef.current?.requestFullscreen();
+    } catch {
+      // Refused by the browser; nothing to undo.
+    }
+  }
   const nNative = all.filter((f) => f.kind === "native").length;
   const nInterp = all.length - nNative;
   const where = `${sensorLabel(data.sensor)}, ${data.crop.size} px crop at row ${data.crop.row}, col ${data.crop.col}`;
@@ -376,123 +440,129 @@ function Player({
       <Panel
         title={`${sensorLabel(data.sensor)} · ${nNative} native + ${nInterp} interpolated`}
         id="tl-player"
+        className="lg:flex lg:h-full lg:flex-col"
         actions={
-          <span className="text-xs text-ink-muted tabular">
-            {data.cadence_min} min native → {data.densified_cadence_min} min densified
+          <span className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant={borders && places ? "secondary" : "outline"}
+              size="icon-sm"
+              aria-pressed={borders}
+              disabled={!places}
+              title={places ? (borders ? "Hide borders" : "Show borders") : "No coordinates"}
+              onClick={() => setBorders((b) => !b)}
+            >
+              <MapIcon aria-hidden />
+              <span className="sr-only">Borders</span>
+            </Button>
+            <FrameDownload frame={frame} sensor={data.sensor} query={query} />
+            <Button type="button" variant="outline" size="sm" aria-pressed={fullscreen} onClick={() => void toggleFullscreen()}>
+              {fullscreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
+              {fullscreen ? "Exit" : "Fullscreen"}
+            </Button>
           </span>
         }
       >
-        <div data-dim className={cn(loading && "opacity-60")}>
-          <div className="grid gap-4 p-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
-            <div>
-              <p className="font-mono text-2xl leading-tight text-ink tabular" aria-live={playing ? "off" : "polite"}>
-                {fmtTime(frame.t)}
-              </p>
-              <p className="text-xs text-ink-muted">
-                <span className="sr-only">Viewer local time: </span>
-                {fmtLocal(frame.t)} · frame {allIdx + 1} of {all.length}
-              </p>
-            </div>
-            <FrameKind kind={frame.kind} className="justify-self-start md:justify-self-end" />
-          </div>
+        <div
+          ref={rootRef}
+          data-dim
+          className={cn("flex flex-col bg-card lg:min-h-0 lg:flex-1", loading && "opacity-60", fullscreen && "h-full")}
+        >
+          <FrameView data={data} frame={frame} where={where} sources={sources} fullscreen={fullscreen} borders={borders} />
 
-          <figure className="px-4">
-            <div
-              className={cn(
-                "relative mx-auto max-w-xl border-2",
-                frame.kind === "native" ? "border-primary" : "border-dashed border-chart-2",
-              )}
-            >
-              <ThermalImage
-                image={frame.image}
-                alt={`${frame.kind === "native" ? "Observed" : "Interpolated"} frame at ${fmtTime(frame.t)}, ${where}`}
-              />
-              <FrameKind kind={frame.kind} className="absolute top-2 left-2" />
-            </div>
-            <figcaption className="mx-auto mt-2 max-w-xl text-xs text-ink-muted">
-              {frame.kind === "interpolated" && sources.length === 2
-                ? `Interpolated from ${sources.map(fmtClock).join(" and ")} UTC`
-                : frame.kind === "native"
-                  ? "Observed"
-                  : "Interpolated"}
-            </figcaption>
-          </figure>
-
-          <div className="mt-4 flex flex-wrap items-end gap-3 border-t border-rule px-4 py-3">
-            <div role="group" aria-label="Transport" className="flex items-center gap-1.5">
-              <Button type="button" variant="outline" size="icon" aria-label="First frame" aria-keyshortcuts="Home" title="First frame (Home)" onClick={() => go(0)}>
-                <ChevronsLeft aria-hidden />
-              </Button>
-              <Button type="button" variant="outline" size="icon" aria-label="Previous frame" aria-keyshortcuts="ArrowLeft" title="Previous frame (←)" onClick={() => go(idx - 1)}>
-                <ChevronLeft aria-hidden />
-              </Button>
-              <Button
-                type="button"
-                size="icon"
-                aria-label={playing ? "Pause" : "Play"}
-                aria-pressed={playing}
-                aria-keyshortcuts="Space"
-                title={`${playing ? "Pause" : "Play"} (Space)`}
-                onClick={() => setPlaying((p) => !p)}
-              >
-                {playing ? <Pause aria-hidden /> : <Play aria-hidden />}
-              </Button>
-              <Button type="button" variant="outline" size="icon" aria-label="Next frame" aria-keyshortcuts="ArrowRight" title="Next frame (→)" onClick={() => go(idx + 1)}>
-                <ChevronRight aria-hidden />
-              </Button>
-              <Button type="button" variant="outline" size="icon" aria-label="Last frame" aria-keyshortcuts="End" title="Last frame (End)" onClick={() => go(visible.length - 1)}>
-                <ChevronsRight aria-hidden />
-              </Button>
-            </div>
-
-            <LabeledSelect
-              id="tl-rate"
-              label="Speed"
-              value={String(view.rate)}
-              onValueChange={(v) => onView({ ...view, i: allIdx, rate: Number(v) })}
-              options={RATES.map((r) => ({ value: String(r), label: `${r} min / s` }))}
-              className="w-32"
-            />
-
-            <fieldset className="min-w-0">
-              <legend className="mb-1 text-xs text-ink-muted">Cadence</legend>
-              <div className="flex flex-wrap overflow-hidden rounded-md border">
-                <CadenceOption
-                  checked={view.cadence === "native"}
-                  onSelect={() => onView({ ...view, i: allIdx, cadence: "native" })}
-                  label={`${fmtNum(data.cadence_min, 0)} min`}
-                  sub="native"
+          <div className="shrink-0 border-t border-rule px-4 pt-2 pb-3">
+            <div className="mx-auto max-w-3xl">
+              <div className="flex items-center gap-3">
+                <span className="w-12 shrink-0 text-right font-mono text-xs text-ink-muted tabular">{fmtClock(all[0].t)}</span>
+                <Scrubber
+                  frames={all}
+                  current={frame.t}
+                  sources={sources}
+                  hiddenKind={nativeOnly ? "interpolated" : null}
+                  onSeek={(t) => {
+                    setPlaying(false);
+                    setCurrentT(t);
+                  }}
                 />
-                <CadenceOption
-                  checked={view.cadence === "dense"}
-                  onSelect={() => onView({ ...view, i: allIdx, cadence: "dense" })}
-                  label={`${fmtNum(data.densified_cadence_min, data.densified_cadence_min % 1 ? 1 : 0)} min`}
-                  sub="densified"
-                />
-                <CadenceOption
-                  checked={false}
-                  disabled
-                  onSelect={() => undefined}
-                  label={`${fmtNum(second, second % 1 ? 1 : 0)} min`}
-                  sub="second pass"
-                />
+                <span className="w-12 shrink-0 font-mono text-xs text-ink-muted tabular">{fmtClock(all[all.length - 1].t)}</span>
               </div>
-            </fieldset>
-            <p className="basis-full text-xs text-ink-muted tabular">
-              {step} min per step · {fmtNum(intervalMs, 0)} ms per frame
-            </p>
-          </div>
 
-          <TickRail
-            frames={all}
-            current={frame.t}
-            sources={sources}
-            feeds={feeds}
-            hiddenKind={nativeOnly ? "interpolated" : null}
-            onSelect={(t) => setCurrentT(t)}
-            onTogglePlay={() => setPlaying((p) => !p)}
-            cadenceLabel={`${data.cadence_min} min`}
-          />
+              <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3">
+                <div className="min-w-0">
+                  <p className="truncate font-mono text-sm font-medium text-ink tabular" aria-live={playing ? "off" : "polite"}>
+                    {fmtTime(frame.t)}
+                  </p>
+                  <p className="truncate text-xs text-ink-muted">
+                    {frame.kind === "native" ? "Observed" : "Generated"} · {allIdx + 1} / {all.length}
+                  </p>
+                </div>
+
+                <div role="group" aria-label="Transport" className="flex items-center gap-1">
+                  <Button type="button" variant="ghost" size="icon" aria-label="First frame" aria-keyshortcuts="Home" title="First frame (Home)" onClick={() => go(0)}>
+                    <ChevronsLeft aria-hidden />
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label="Previous frame" aria-keyshortcuts="ArrowLeft" title="Previous frame (←)" onClick={() => go(idx - 1)}>
+                    <ChevronLeft aria-hidden />
+                  </Button>
+                  <Button
+                    type="button"
+                    className="mx-1 size-11 rounded-full [&_svg]:size-5"
+                    aria-label={playing ? "Pause" : "Play"}
+                    aria-pressed={playing}
+                    aria-keyshortcuts="Space"
+                    title={`${playing ? "Pause" : "Play"} (Space)`}
+                    onClick={() => setPlaying((p) => !p)}
+                  >
+                    {playing ? <Pause aria-hidden /> : <Play aria-hidden className="translate-x-px" />}
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label="Next frame" aria-keyshortcuts="ArrowRight" title="Next frame (→)" onClick={() => go(idx + 1)}>
+                    <ChevronRight aria-hidden />
+                  </Button>
+                  <Button type="button" variant="ghost" size="icon" aria-label="Last frame" aria-keyshortcuts="End" title="Last frame (End)" onClick={() => go(visible.length - 1)}>
+                    <ChevronsRight aria-hidden />
+                  </Button>
+                </div>
+
+                <div className="flex min-w-0 items-center justify-end gap-2">
+                  <div role="radiogroup" aria-label="Cadence" className="flex rounded-md border p-0.5 text-xs">
+                    {(
+                      [
+                        ["native", data.cadence_min, "Real scans only"],
+                        ["dense", data.densified_cadence_min, "With model frames"],
+                      ] as const
+                    ).map(([key, minutes, hint]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="radio"
+                        aria-checked={view.cadence === key}
+                        title={hint}
+                        onClick={() => onView({ ...view, i: allIdx, cadence: key })}
+                        className={cn(
+                          "rounded px-2 py-1 whitespace-nowrap tabular",
+                          view.cadence === key ? "bg-primary text-primary-foreground" : "text-ink-muted hover:text-ink",
+                        )}
+                      >
+                        {fmtNum(minutes, minutes % 1 ? 1 : 0)} min
+                      </button>
+                    ))}
+                  </div>
+                  <select
+                    aria-label="Playback speed"
+                    value={String(view.rate)}
+                    onChange={(e) => onView({ ...view, i: allIdx, rate: Number(e.target.value) })}
+                    className="h-7 rounded-md border bg-background px-1.5 text-xs"
+                  >
+                    {RATES.map((r) => (
+                      <option key={r} value={r}>
+                        {r} min/s
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </Panel>
     </WorkspaceColumns>
@@ -572,7 +642,13 @@ function FrameRail({
     setExp({ kind: "busy", format, progress: null });
     try {
       const name = await exportTimeline(
-        { sensor: data.sensor, start: data.frames[0]?.t ?? query.start, count: query.count, size: query.size },
+        {
+          sensor: data.sensor,
+          start: data.frames[0]?.t ?? query.start,
+          count: query.count,
+          size: query.size,
+          latlon: data.geo?.centre ? `${data.geo.centre[0]},${data.geo.centre[1]}` : null,
+        },
         format,
         (p) => setExp({ kind: "busy", format, progress: p }),
       );
@@ -600,30 +676,70 @@ function FrameRail({
       </section>
 
       <section aria-labelledby="tl-f-prov" className="space-y-1.5 p-3">
-        <h3 id="tl-f-prov" className="text-xs font-medium text-muted-foreground">Provenance</h3>
+        <h3 id="tl-f-prov" className="text-xs font-medium text-muted-foreground">Source</h3>
         {frame.kind === "interpolated" ? (
-          sources.length === 2 ? (
+          <>
             <p>
-              Interpolated from <span className="font-mono tabular">{fmtClock(sources[0])}</span> and{" "}
-              <span className="font-mono tabular">{fmtClock(sources[1])}</span> UTC
+              Generated by {data.model_version ? <span className="font-mono text-xs">{data.model_version}</span> : "the model"} from
             </p>
-          ) : (
-            <p className="text-ink-muted">Sources outside sequence</p>
-          )
-        ) : feeds.length ? (
-          <p>
-            Observed. Input to{" "}
-            {feeds.map((t, i) => (
-              <span key={t}>
-                {i ? " and " : ""}
-                <span className="font-mono tabular">{fmtClock(t)}</span>
-              </span>
-            ))}{" "}
-            UTC.
-          </p>
+            <ul className="space-y-1 text-xs">
+              {(frame.source?.from ?? sources).map((t, i) => (
+                <li key={t}>
+                  <span className="font-mono tabular">{fmtClock(t)} UTC</span>
+                  {frame.source?.files?.[i] ? (
+                    <span className="block font-mono break-all text-ink-muted">{frame.source.files[i]}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-ink-muted">No real scan exists at this time, so it is not scored.</p>
+          </>
+        ) : frame.source ? (
+          <dl className="space-y-1 text-xs">
+            <div>
+              <dt className="text-ink-muted">Granule</dt>
+              <dd className="font-mono break-all">{frame.source.granule ?? frame.source.file}</dd>
+            </div>
+            {frame.source.path ? (
+              <div>
+                <dt className="text-ink-muted">Stored at</dt>
+                <dd className="font-mono break-all">data/{frame.source.path}</dd>
+              </div>
+            ) : null}
+            {frame.source.band || frame.source.calibration ? (
+              <div>
+                <dt className="text-ink-muted">Band, calibration</dt>
+                <dd>{[frame.source.band, frame.source.calibration].filter(Boolean).join(" · ")}</dd>
+              </div>
+            ) : null}
+            {frame.source.dataset ? (
+              <div>
+                <dt className="text-ink-muted">Dataset</dt>
+                <dd>
+                  <a className="break-all text-primary underline-offset-2 hover:underline" href={frame.source.dataset} target="_blank" rel="noreferrer">
+                    {frame.source.dataset.replace(/^https?:\/\/(www\.)?/, "")}
+                  </a>
+                </dd>
+              </div>
+            ) : null}
+            {feeds.length ? (
+              <div>
+                <dt className="text-ink-muted">Feeds model frames at</dt>
+                <dd className="font-mono tabular">{feeds.map((t) => fmtClock(t)).join(", ")} UTC</dd>
+              </div>
+            ) : null}
+          </dl>
         ) : (
           <p>Observed</p>
         )}
+        {data.geo ? (
+          <div className="space-y-1.5 pt-1">
+            <p className="text-xs text-ink-muted">
+              Crop centre <span className="font-mono">{fmtLatLon(data.geo.centre)}</span> (nominal)
+            </p>
+            {data.geo.places ? <InView places={data.geo.places} /> : null}
+          </div>
+        ) : null}
       </section>
 
       <section aria-labelledby="tl-f-seq">
@@ -716,4 +832,263 @@ function nearestIndex(frames: TimelineFrame[], t: string): number {
     if (Math.abs(Date.parse(f.t) - target) < Math.abs(Date.parse(frames[best].t) - target)) best = i;
   });
   return best;
+}
+
+function subscribeFullscreen(cb: () => void) {
+  document.addEventListener("fullscreenchange", cb);
+  return () => document.removeEventListener("fullscreenchange", cb);
+}
+
+/** The current frame, large and centred; hover reads brightness temperature and coordinates. */
+function FrameView({
+  data,
+  frame,
+  where,
+  sources,
+  fullscreen,
+  borders,
+}: {
+  data: Timeline;
+  frame: TimelineFrame;
+  where: string;
+  sources: string[];
+  fullscreen: boolean;
+  borders: boolean;
+}) {
+  const cfg = useConfig();
+  const [probe, setProbe] = useState<ProbePoint | null>(null);
+  const [view, setView] = useState<ZoomView>(ZOOM_IDENTITY);
+  const codes = useMemo(() => (frame.array ? decodeBtArray(frame.array) : null), [frame.array]);
+  const w = codes?.width ?? frame.image.width;
+  const h = codes?.height ?? frame.image.height;
+  const k = probe && codes ? kelvinAt(codes, probe.x, probe.y) : NaN;
+  const scale = data.crop.size / w;
+  const ll =
+    probe && data.geo
+      ? latLon(data.geo.projection, data.crop.row + (probe.y + 0.5) * scale, data.crop.col + (probe.x + 0.5) * scale)
+      : null;
+  const places = data.geo?.places ?? null;
+  const country = probe ? countryAt(places, probe.x, probe.y, w, h) : null;
+  const left = probe ? (view.ox + ((probe.x + 0.5) / w) * view.s) * 100 : 0;
+  const top = probe ? (view.oy + ((probe.y + 0.5) / h) * view.s) * 100 : 0;
+  const alt = `${frame.kind === "native" ? "Observed" : "Interpolated"} frame at ${fmtTime(frame.t)}, ${where}`;
+  return (
+    <figure className="flex flex-col px-4 pt-3 pb-1 lg:min-h-0 lg:flex-1">
+      <div className={cn("lg:min-h-0 lg:flex-1 lg:[container-type:size]", fullscreen && "min-h-0 flex-1 [container-type:size]")}>
+      <div
+        className={cn(
+          "mx-auto w-full max-w-[min(66vh,100%)] lg:max-w-none lg:w-[min(100cqw,100cqh)]",
+          fullscreen && "max-w-none w-[min(100cqw,100cqh)]",
+        )}
+      >
+        <ProbeSurface
+          width={w}
+          height={h}
+          probe={probe}
+          onProbe={setProbe}
+          view={view}
+          onView={setView}
+          label={alt}
+          className={cn("border-2", frame.kind === "native" ? "border-primary" : "border-dashed border-chart-2")}
+          overlay={
+            <>
+              <FrameKind kind={frame.kind} className="pointer-events-none absolute top-2 left-2" />
+              {probe && probe.via === "pointer" && left >= 0 && left <= 100 && top >= 0 && top <= 100 ? (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute z-10 rounded-md border bg-popover/95 px-2 py-1 text-xs shadow-md"
+                  style={{
+                    left: `${left}%`,
+                    top: `${top}%`,
+                    transform: `translate(${left > 60 ? "calc(-100% - 12px)" : "12px"}, ${top > 70 ? "calc(-100% - 12px)" : "12px"})`,
+                  }}
+                >
+                  {Number.isFinite(k) ? (
+                    <>
+                      <span className="block font-semibold tabular">
+                        {k.toFixed(1)} K · {kelvinToCelsius(k).toFixed(1)} °C
+                      </span>
+                      <span className="block text-muted-foreground">{classifyTemperature(cfg, k)}</span>
+                    </>
+                  ) : null}
+                  <span className="block font-mono">{data.geo ? fmtLatLon(ll, 3) : `px ${probe.x}, ${probe.y}`}</span>
+                  {places ? <span className="block">{country ? `${flag(country.iso2)} ${country.name}` : "Water"}</span> : null}
+                </div>
+              ) : null}
+            </>
+          }
+        >
+          <div className="relative">
+            {codes ? <TirCanvas layer={{ kind: "codes", data: codes }} alt={alt} /> : <ThermalImage image={frame.image} alt={alt} />}
+            {borders && places ? <BordersLayer places={places} size={data.crop.size} /> : null}
+          </div>
+        </ProbeSurface>
+      </div>
+      </div>
+      <figcaption className="mx-auto mt-1.5 shrink-0 truncate text-center text-xs text-ink-muted">
+        {frame.kind === "interpolated" && sources.length === 2
+          ? `Generated from the scans at ${sources.map(fmtClock).join(" and ")} UTC`
+          : frame.kind === "native"
+            ? `Observed scan${frame.source?.granule ? `: ${frame.source.granule}` : ""}`
+            : "Generated"}
+        {codes ? (data.geo ? " · hover for temperature and coordinates" : " · hover for temperature") : ""}
+      </figcaption>
+    </figure>
+  );
+}
+
+function save(href: string, name: string) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  a.click();
+}
+
+function FrameDownload({ frame, sensor, query }: { frame: TimelineFrame; sensor: string; query: Query }) {
+  const cfg = useConfig();
+  const codes = frame.array ? decodeBtArray(frame.array) : null;
+  const base = `antara_${sensor}_${frame.kind}_${frame.t.replace(/[:]/g, "").replace(/\..*$/, "")}`;
+  function csv() {
+    if (!codes) return;
+    const rows: string[] = [];
+    for (let y = 0; y < codes.height; y++) {
+      const r: string[] = [];
+      for (let x = 0; x < codes.width; x++) {
+        const v = kelvinAt(codes, x, y);
+        r.push(Number.isFinite(v) ? v.toFixed(2) : "");
+      }
+      rows.push(r.join(","));
+    }
+    save(URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" })), `${base}_kelvin.csv`);
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          <Download aria-hidden /> This frame
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-60">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{fmtTime(frame.t)}</DropdownMenuLabel>
+        <DropdownMenuItem onSelect={() => save(`data:image/png;base64,${frame.image.png_b64}`, `${base}.png`)}>
+          Image (PNG)
+        </DropdownMenuItem>
+        <DropdownMenuItem disabled={!codes} onSelect={csv}>
+          Brightness temperature (CSV, K, 8-bit)
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={() => void exportTimeline({ ...query, sensor, latlon: regionLatLon(cfg, query) }, "nc").catch(() => null)}>
+          Whole sequence, exact BT (NetCDF)
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Seek bar: tall ticks are real scans, short ones model frames; the band marks a model frame's sources. */
+function Scrubber({
+  frames,
+  current,
+  sources,
+  hiddenKind,
+  onSeek,
+}: {
+  frames: TimelineFrame[];
+  current: string;
+  sources: string[];
+  hiddenKind: "interpolated" | null;
+  onSeek: (t: string) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const [hover, setHover] = useState<number | null>(null);
+  const n = frames.length;
+  const pos = (i: number) => (n < 2 ? 50 : (i / (n - 1)) * 100);
+  const ci = Math.max(0, frames.findIndex((f) => f.t === current));
+  const allowed = frames.map((f, i) => (hiddenKind === f.kind ? -1 : i)).filter((i) => i >= 0);
+  const src = sources.map((t) => frames.findIndex((f) => f.t === t)).filter((i) => i >= 0);
+
+  function indexAt(clientX: number): number {
+    const r = trackRef.current!.getBoundingClientRect();
+    const raw = Math.round(Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * (n - 1));
+    return allowed.reduce((best, i) => (Math.abs(i - raw) < Math.abs(best - raw) ? i : best), allowed[0] ?? 0);
+  }
+  function step(d: number) {
+    const k = allowed.indexOf(ci);
+    const next = allowed[Math.min(allowed.length - 1, Math.max(0, (k < 0 ? 0 : k) + d))];
+    if (next !== undefined) onSeek(frames[next].t);
+  }
+
+  return (
+    <div
+      ref={trackRef}
+      role="slider"
+      tabIndex={0}
+      aria-label="Seek"
+      aria-valuemin={1}
+      aria-valuemax={n}
+      aria-valuenow={ci + 1}
+      aria-valuetext={`${fmtTime(current)}, ${frames[ci]?.kind === "native" ? "observed" : "generated"}`}
+      className="relative h-8 flex-1 cursor-pointer touch-none rounded outline-none select-none focus-visible:ring-2 focus-visible:ring-ring"
+      onPointerDown={(e) => {
+        dragging.current = true;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        onSeek(frames[indexAt(e.clientX)].t);
+      }}
+      onPointerMove={(e) => {
+        const i = indexAt(e.clientX);
+        setHover(i);
+        if (dragging.current) onSeek(frames[i].t);
+      }}
+      onPointerUp={() => {
+        dragging.current = false;
+      }}
+      onPointerLeave={() => setHover(null)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowUp") step(1);
+        else if (e.key === "ArrowLeft" || e.key === "ArrowDown") step(-1);
+        else if (e.key === "Home") onSeek(frames[allowed[0]].t);
+        else if (e.key === "End") onSeek(frames[allowed[allowed.length - 1]].t);
+        else return;
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+    >
+      <div aria-hidden className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 rounded-full bg-muted" />
+      <div aria-hidden className="absolute top-1/2 left-0 h-1 -translate-y-1/2 rounded-full bg-primary/70" style={{ width: `${pos(ci)}%` }} />
+      {src.length === 2 ? (
+        <div
+          aria-hidden
+          className="absolute top-1/2 h-3 -translate-y-1/2 rounded-sm bg-chart-2/20"
+          style={{ left: `${pos(Math.min(...src))}%`, width: `${pos(Math.max(...src)) - pos(Math.min(...src))}%` }}
+        />
+      ) : null}
+      {frames.map((f, i) => (
+        <span
+          key={f.t}
+          aria-hidden
+          className={cn(
+            "absolute top-1/2 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full",
+            f.kind === "native" ? "h-4 bg-foreground/55" : "h-2.5 bg-chart-2",
+            hiddenKind === f.kind && "opacity-25",
+          )}
+          style={{ left: `${pos(i)}%` }}
+        />
+      ))}
+      <span
+        aria-hidden
+        className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background bg-primary shadow ring-4 ring-primary/20"
+        style={{ left: `${pos(ci)}%` }}
+      />
+      {hover !== null ? (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded border bg-popover px-1.5 py-0.5 font-mono text-[11px] whitespace-nowrap shadow-sm"
+          style={{ left: `${pos(hover)}%` }}
+        >
+          {fmtClock(frames[hover].t)} {frames[hover].kind === "native" ? "scan" : "model"}
+        </span>
+      ) : null}
+    </div>
+  );
 }

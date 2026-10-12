@@ -25,16 +25,16 @@ export function WorkspaceColumns({
 
   return (
     <div
-      className="grid gap-4 lg:grid-cols-[var(--ws-l)_minmax(0,1fr)_var(--ws-r)]"
+      className="grid gap-3 lg:h-full lg:grid-cols-[var(--ws-l)_minmax(0,1fr)_var(--ws-r)] lg:grid-rows-[minmax(0,1fr)]"
       style={
         {
-          "--ws-l": leftOpen ? "minmax(15rem,18rem)" : "2.75rem",
-          "--ws-r": rightOpen ? "minmax(16rem,21rem)" : "2.75rem",
+          "--ws-l": leftOpen ? "minmax(14rem,16rem)" : "2.75rem",
+          "--ws-r": rightOpen ? "minmax(18rem,21rem)" : "2.75rem",
         } as React.CSSProperties
       }
     >
       <RailBox id={`${id}-left`} side="left" rail={left} open={leftOpen} onToggle={() => setLeftOpen((o) => !o)} />
-      <div className="min-w-0 space-y-4">{children}</div>
+      <div className="relative min-w-0 space-y-3 lg:min-h-0 lg:overflow-y-auto">{children}</div>
       <RailBox id={`${id}-right`} side="right" rail={right} open={rightOpen} onToggle={() => setRightOpen((o) => !o)} />
     </div>
   );
@@ -59,7 +59,10 @@ function RailBox({
   return (
     <aside
       aria-labelledby={`${id}-title`}
-      className={cn("min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm", side === "left" ? "lg:order-first" : "lg:order-last")}
+      className={cn(
+        "min-w-0 overflow-hidden rounded-xl border bg-card shadow-sm lg:flex lg:min-h-0 lg:flex-col",
+        side === "left" ? "lg:order-first" : "lg:order-last",
+      )}
     >
       <div
         className={cn(
@@ -86,7 +89,7 @@ function RailBox({
           <Icon aria-hidden />
         </Button>
       </div>
-      <div id={`${id}-body`} hidden={!open}>
+      <div id={`${id}-body`} hidden={!open} className="relative lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {rail.content}
       </div>
     </aside>

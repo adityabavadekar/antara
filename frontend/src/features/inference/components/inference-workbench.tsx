@@ -29,10 +29,10 @@ import { defaultSensor } from "@/lib/config";
 import { fmtInt, fmtNum, fmtTime } from "@/lib/format";
 import { MetricsTable } from "@/features/inference/components/metrics-table";
 import { ProgressLine } from "@/features/inference/components/progress-line";
-import { RecentSessions } from "@/features/inference/components/recent-sessions";
+import { ProvenancePanel } from "@/components/provenance-panel";
+import { RecentSessions, type RunSummary } from "@/features/inference/components/recent-sessions";
 import { UploadSource, parseCenter } from "@/features/inference/components/upload-source";
 import { WorkspaceColumns } from "@/features/inference/components/workspace-columns";
-import { addSession, type Session } from "@/features/inference/lib/sessions";
 import { intParam, oneOf } from "@/features/inference/lib/params";
 import { useUrlState } from "@/features/inference/lib/url-state";
 
@@ -69,11 +69,13 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
   const [size, setSize] = useState<number>(intParam(params.size, crop.sizes) ?? crop.default);
   const [row, setRow] = useState(urlCenter.length === 2 ? urlCenter[0] : "");
   const [col, setCol] = useState(urlCenter.length === 2 ? urlCenter[1] : "");
-  const [mode, setMode] = useState<ViewMode>(oneOf(params.mode, VIEW_MODES) ?? "side");
+  const [region, setRegion] = useState(urlCenter.length === 2 ? "custom" : (params.region ?? ""));
+  const [mode, setMode] = useState<ViewMode>(oneOf(params.mode, VIEW_MODES) ?? "focus");
   const [cmap, setCmap] = useState<ColormapName>(oneOf(params.cmap, CMAPS) ?? "thermal");
 
   const [frames, setFrames] = useState<FramesState | null>(null);
   const [run, setRun] = useState<Run | null>(null);
+  const [runsVersion, setRunsVersion] = useState(0);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [now, setNow] = useState(0);
@@ -125,7 +127,10 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
   const chosen = pairs.find((p) => pairKey(p) === selected) ?? null;
   const pair: FramePair | null = chosen ?? pairs[0] ?? null;
 
-  const center = parseCenter(row, col);
+  const sensorInfo = cfg.sensors.find((x) => x.id === sensor);
+  const regions = sensorInfo?.regions ?? [];
+  const regionPick = regions.find((r) => r.id === region) ?? null;
+  const center = region === "custom" ? parseCenter(row, col) : null;
   const centerInvalid = (row !== "" || col !== "") && center === null;
 
   useUrlState(
@@ -137,10 +142,10 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
           gap: pair?.gap_min ?? null,
           size,
           center: center ? center.join(",") : null,
-          mode: mode === "side" ? null : mode,
+          mode: mode === "focus" ? null : mode,
           cmap: cmap === "thermal" ? null : cmap,
         }
-      : { src: "upload", size, mode: mode === "side" ? null : mode, cmap: cmap === "thermal" ? null : cmap },
+      : { src: "upload", size, mode: mode === "focus" ? null : mode, cmap: cmap === "thermal" ? null : cmap },
   );
 
   async function runCorpus(req: IndexedRequest) {
@@ -152,17 +157,7 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
       const result = await interpolateIndexedV2({ ...req, include_arrays: true });
       if (seq !== runSeq.current) return;
       setRun({ id: seq, result, request: req, upload: null });
-      addSession({
-        source: "corpus",
-        sensor: req.sensor,
-        t0: req.t0,
-        gap: req.gap_min,
-        size: req.size,
-        center: req.center,
-        mode,
-        cmap,
-        ssim: result.metrics.model?.ssim ?? null,
-      });
+      setRunsVersion((v) => v + 1);
     } catch (e) {
       if (seq === runSeq.current) setFailure({ message: errorMessage(e), needsApi: null });
     } finally {
@@ -185,18 +180,7 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
       });
       if (seq !== runSeq.current) return;
       setRun({ id: seq, result, request: null, upload: req });
-      addSession({
-        source: "upload",
-        sensor: req.sensor ?? null,
-        t0: null,
-        gap: req.gap_min,
-        size: req.size,
-        center: req.center,
-        mode,
-        cmap,
-        ssim: result.metrics.model?.ssim ?? null,
-        files: [req.t0.name, req.t2.name, ...(req.t1 ? [req.t1.name] : [])],
-      });
+      setRunsVersion((v) => v + 1);
     } catch (e) {
       if (seq !== runSeq.current) return;
       setFailure({
@@ -215,6 +199,7 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
       t0: pair.t0,
       gap_min: pair.gap_min,
       center: overrideCenter === undefined ? center : overrideCenter,
+      center_latlon: overrideCenter === undefined && regionPick ? [regionPick.lat, regionPick.lon] : null,
       size,
     });
   }
@@ -228,23 +213,31 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
     if (!run || running) return;
     const { row: r0, col: c0, size: s } = run.result.crop;
     const next: [number, number] = [Math.round(r0 + fy * s), Math.round(c0 + fx * s)];
+    setRegion("custom");
     setRow(String(next[0]));
     setCol(String(next[1]));
     if (run.request) void runCorpus({ ...run.request, center: next });
     else if (run.upload) void runUpload({ ...run.upload, center: next });
   }
 
-  function reload(s: Session) {
-    if (s.source !== "corpus" || !s.sensor || !s.t0) return;
-    setSource("corpus");
-    setSensor(s.sensor);
-    setSelected(`${s.t0}|${s.gap}`);
-    setSize(s.size);
-    setRow(s.center ? String(s.center[0]) : "");
-    setCol(s.center ? String(s.center[1]) : "");
-    setMode(s.mode);
-    setCmap(s.cmap);
-    void runCorpus({ sensor: s.sensor, t0: s.t0, gap_min: s.gap, center: s.center, size: s.size });
+  /** A stored run opens as it was; corpus runs keep their request so export and re-centre work. */
+  function openStored(result: InterpolateResult, s: RunSummary) {
+    const seq = ++runSeq.current;
+    const request: IndexedRequest | null =
+      s.source === "upload" || !s.sensor || !s.t0
+        ? null
+        : { sensor: s.sensor, t0: s.t0, gap_min: s.gap_min, size: s.size, center: s.center };
+    if (request) {
+      setSource("corpus");
+      setSensor(request.sensor);
+      setSelected(`${request.t0}|${request.gap_min}`);
+      setSize(request.size);
+      setRegion(request.center ? "custom" : "");
+      setRow(request.center ? String(request.center[0]) : "");
+      setCol(request.center ? String(request.center[1]) : "");
+    }
+    setFailure(null);
+    setRun({ id: seq, result, request, upload: null });
   }
 
   const elapsed = phase.kind !== "idle" ? Math.max(0, Math.round((now - phase.started) / 1000)) : 0;
@@ -322,29 +315,36 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
             onValueChange={(v) => setSize(Number(v))}
             options={crop.sizes.map((s) => ({ value: String(s), label: `${s} px` }))}
           />
-          <fieldset className="flex min-w-0 flex-col gap-1">
-            <legend className="mb-1 text-xs text-ink-muted">Crop centre (blank = frame centre)</legend>
-            <div className="flex gap-2">
-              <label className="sr-only" htmlFor="inf-row">Centre row</label>
-              <Input id="inf-row" inputMode="numeric" placeholder="row" value={row} onChange={(e) => setRow(e.target.value)} aria-invalid={centerInvalid || undefined} className="bg-surface tabular" />
-              <label className="sr-only" htmlFor="inf-col">Centre column</label>
-              <Input id="inf-col" inputMode="numeric" placeholder="col" value={col} onChange={(e) => setCol(e.target.value)} aria-invalid={centerInvalid || undefined} className="bg-surface tabular" />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                title={row === "" && col === "" ? "Already at the frame centre" : "Reset to frame centre"}
-                aria-label="Reset crop to frame centre"
-                disabled={row === "" && col === ""}
-                onClick={() => {
-                  setRow("");
-                  setCol("");
-                }}
-              >
-                <RotateCcw aria-hidden />
-              </Button>
-            </div>
-          </fieldset>
+          <LabeledSelect
+            id="inf-region"
+            label="Region"
+            value={region || "default"}
+            onValueChange={(v) => {
+              setRegion(v === "default" ? "" : v);
+              if (v !== "custom") {
+                setRow("");
+                setCol("");
+              }
+            }}
+            options={[
+              { value: "default", label: `${sensorInfo?.default_region?.label ?? "Frame centre"} (default)` },
+              ...regions
+                .filter((r) => r.label !== sensorInfo?.default_region?.label)
+                .map((r) => ({ value: r.id, label: r.label })),
+              { value: "custom", label: "Custom pixel centre" },
+            ]}
+          />
+          {region === "custom" ? (
+            <fieldset className="flex min-w-0 flex-col gap-1">
+              <legend className="mb-1 text-xs text-ink-muted">Centre pixel on the full frame</legend>
+              <div className="flex gap-2">
+                <label className="sr-only" htmlFor="inf-row">Centre row</label>
+                <Input id="inf-row" inputMode="numeric" placeholder="row" value={row} onChange={(e) => setRow(e.target.value)} aria-invalid={centerInvalid || undefined} className="bg-surface tabular" />
+                <label className="sr-only" htmlFor="inf-col">Centre column</label>
+                <Input id="inf-col" inputMode="numeric" placeholder="col" value={col} onChange={(e) => setCol(e.target.value)} aria-invalid={centerInvalid || undefined} className="bg-surface tabular" />
+              </div>
+            </fieldset>
+          ) : null}
           <Button type="submit" className="w-full" disabled={corpusBlocker !== null} aria-describedby="inf-blocker">
             <Play aria-hidden /> Interpolate
           </Button>
@@ -367,7 +367,7 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
         <UploadSource running={running} initialSize={size} onRun={(r) => void runUpload(r)} />
       </TabsContent>
 
-      <RecentSessions onReload={reload} disabled={running} />
+      <RecentSessions version={runsVersion} onOpen={openStored} disabled={running} />
     </Tabs>
   );
 
@@ -380,7 +380,14 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
       right={{
         title: "Measurements",
         content: result ? (
-          <Measurements key={run!.id} run={run!} />
+          <>
+            <Measurements key={run!.id} run={run!} />
+            {result.provenance ? (
+              <div className="border-t border-rule">
+                <ProvenancePanel prov={result.provenance} id="inf-lineage" bare />
+              </div>
+            ) : null}
+          </>
         ) : (
           <p className="px-3 py-3 text-sm text-ink-muted">No run yet</p>
         ),
@@ -417,6 +424,7 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
               : `Uploaded frames · ${result.gap_min} min gap`
           }
           id="inf-result"
+          className="lg:flex lg:h-full lg:flex-col"
           actions={
             <span className="flex items-center gap-1.5 text-xs text-ink-muted">
               <Crosshair aria-hidden className="size-3.5" />
@@ -433,9 +441,12 @@ export function InferenceWorkbench({ params }: { params: Record<string, string> 
             onModeChange={setMode}
             colormap={cmap}
             onColormapChange={setCmap}
+            onExportNc={run?.request ? () => void exportInterpolation(run.request!).catch(() => null) : undefined}
           />
         </Panel>
       ) : null}
+
+
 
       {!result && !running && !failure ? (
         <Panel title="Viewer" id="inf-empty">

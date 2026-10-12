@@ -85,3 +85,24 @@ jobs:
       - name: Container logs
         if: always()
         run: docker logs antara-api-ci
+
+  model-gate:
+    name: Model gate (challenger vs champion)
+    runs-on: ubuntu-latest
+    needs: check
+    env:
+      MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+      MLFLOW_TRACKING_USERNAME: ${{ secrets.MLFLOW_TRACKING_USERNAME }}
+      MLFLOW_TRACKING_PASSWORD: ${{ secrets.MLFLOW_TRACKING_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.MLFLOW_TRACKING_URI != ''
+
+      - uses: astral-sh/setup-uv@v5
+        if: env.MLFLOW_TRACKING_URI != ''
+        with:
+          enable-cache: true
+
+      - name: Fail if the challenger regresses on SSIM
+        if: env.MLFLOW_TRACKING_URI != ''
+        run: uv run antara compare --challenger challenger --champion champion --gate

@@ -19,6 +19,7 @@ from mlflow.data.pandas_dataset import from_pandas
 from torch import nn
 
 from antara.training.config import TrainConfig
+from antara.training.model import ARCHITECTURES
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,10 @@ def _log_inputs(tables: dict[str, pd.DataFrame], url_template: str) -> None:
                 source=url_template.format(sensor=sensor),
                 name=f"{sensor}-{split}",
             )
-            mlflow.log_input(
+            # Retried: two runs registering the same dataset at once collide on its unique key.
+            _retry(
+                "log_input",
+                mlflow.log_input,
                 ds,
                 context=split,
                 tags={"sensor": str(sensor), "frames": str(len(stamps)), "frames_digest": digest},
@@ -136,7 +140,7 @@ class RunLogger:
         _set_tags(
             {
                 **lineage,
-                "model": "GapUNet",
+                "model": ARCHITECTURES[cfg.arch],
                 "trigger_reason": cfg.trigger_reason,
                 "group": cfg.group,
                 "train_sensors": ",".join(cfg.trained_sensors),

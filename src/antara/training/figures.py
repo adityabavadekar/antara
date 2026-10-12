@@ -69,7 +69,9 @@ def gap_figure(model_metrics: dict[str, float], baseline_metrics: dict[str, floa
     plt = _pyplot()
     prefix = "l1_k_"
     keys = sorted(
-        k[len(prefix) :] for k in model_metrics if k.startswith(prefix) and not k.endswith("_mean")
+        k[len(prefix) :]
+        for k in model_metrics
+        if k.startswith(prefix) and not k.endswith("_mean") and "convective" not in k
     )
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))
     xs = np.arange(len(keys))

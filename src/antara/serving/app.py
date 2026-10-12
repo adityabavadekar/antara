@@ -14,13 +14,15 @@ from typing import Any
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from prometheus_client import Counter
 from prometheus_fastapi_instrumentator import Instrumentator
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from antara import __version__
 from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_params, get_settings
+from antara.serving import metrics
 from antara.serving.inference import (
     array_to_b64,
     b64_to_array,
@@ -171,11 +173,27 @@ def _warm_drift_references() -> None:
             log.warning("Drift reference for %s not built: %s", sensor, err)
 
 
+def _warm_nowcast() -> None:
+    """Densify every named region once, so the storm watch and its regions open from cache."""
+    from antara.serving import routes_corpus, routes_ops
+
+    try:
+        routes_ops._model_info()
+    except Exception as err:
+        log.warning("Model info warm-up failed: %s", err)
+    try:
+        routes_corpus.nowcast_regions_data(os.getenv("ANTARA_WARM_NOWCAST_SENSOR", "insat3ds"))
+    except Exception as err:
+        log.warning("Nowcast warm-up failed: %s", err)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Opt-in: warming decodes full-disk frames, which a memory-tight host may prefer to defer.
     if os.getenv("ANTARA_WARM_DRIFT") == "1":
         threading.Thread(target=_warm_drift_references, name="drift-warmup", daemon=True).start()
+    if os.getenv("ANTARA_WARM_NOWCAST", "1") == "1":
+        threading.Thread(target=_warm_nowcast, name="nowcast-warmup", daemon=True).start()
     yield
 
 
@@ -188,15 +206,48 @@ def create_app() -> FastAPI:
         summary="Temporal densification of geostationary thermal-infrared imagery",
     )
 
-    # Unset ANTARA_CORS_ORIGIN_REGEX allows any origin (local dev); no cookies, so no credentials.
+    from antara.serving import auth
+
+    if auth.enabled():
+        auth._secret()  # fail at startup on a short secret, not on the first request
+    else:
+        log.warning("ANTARA_JWT_SECRET is not set: the API is open to anyone")
+
+    # Registered before CORS so CORS wraps it and a 401 still carries CORS headers.
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):
+        if (
+            not auth.enabled()
+            or request.method == "OPTIONS"
+            or request.url.path in auth.PUBLIC_PATHS
+        ):
+            return await call_next(request)
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return JSONResponse(
+                {"detail": "sign in required"}, 401, headers={"WWW-Authenticate": "Bearer"}
+            )
+        try:
+            request.state.user = (await run_in_threadpool(auth.verify_token, token.strip())).email
+        except auth.AuthError as exc:
+            return JSONResponse(
+                {"detail": str(exc)},
+                401,
+                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            )
+        return await call_next(request)
+
+    # Unset ANTARA_CORS_ORIGIN_REGEX allows any origin (local dev). Tokens travel in the
+    # Authorization header, never cookies, so no credentials.
     origin_regex = os.getenv("ANTARA_CORS_ORIGIN_REGEX")
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[] if origin_regex else ["*"],
         allow_origin_regex=origin_regex,
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["*"],
+        expose_headers=["X-Run-Id"],
     )
 
     from antara.serving.routes_config import router as config_router
@@ -205,6 +256,13 @@ def create_app() -> FastAPI:
     from antara.serving.routes_platform import router as platform_router
     from antara.serving.routes_upload import router as upload_router
 
+    app.include_router(auth.router)
+    from antara.serving import runs
+
+    app.include_router(runs.router)
+    from antara.serving import insights
+
+    app.include_router(insights.router)
     app.include_router(corpus_router)
     app.include_router(upload_router)
     app.include_router(ops_router)
@@ -493,12 +551,11 @@ def create_app() -> FastAPI:
         }
 
     @app.get("/v1/explain/attribution")
-    def explain_attribution_skeleton() -> dict[str, Any]:
-        """// TODO: SHAP attribution over physical scene statistics."""
-        return {
-            "status": "todo",
-            "message": "Explainability endpoint planned. Will connect src/antara/explain.py.",
-        }
+    def explain_attribution() -> dict[str, Any]:
+        """Which scene conditions lower SSIM: SHAP importance and LIME worst cases."""
+        from antara.serving import registry
+
+        return registry.explanation()
 
     return app
 
@@ -506,3 +563,4 @@ def create_app() -> FastAPI:
 app = create_app()
 
 Instrumentator().instrument(app).expose(app)
+metrics.register_collectors()

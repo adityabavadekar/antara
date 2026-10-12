@@ -6,9 +6,10 @@ import time
 from typing import Annotated, Any
 
 import numpy as np
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 
-from antara.serving import corpus, uploads
+from antara.serving import corpus, geo, provenance, runs, uploads
+from antara.serving.cache import render_json
 from antara.serving.routes_corpus import (
     DEFAULT_CROP,
     _check_size,
@@ -54,7 +55,7 @@ def _cropped(
     summary = parsed.summary()
     shape = (int(parsed.bt.shape[0]), int(parsed.bt.shape[1]))
     if crop is None:
-        r0, c0, s = corpus.crop_window(shape, size, center)
+        r0, c0, s = corpus.crop_window(shape, size, center or geo.default_center(sensor, shape))
         crop = {"row": r0, "col": c0, "size": s, "frame_shape": list(shape)}
     elif list(shape) != crop["frame_shape"]:
         raise HTTPException(
@@ -76,6 +77,7 @@ def _cropped(
 
 @router.post("/v1/interpolate/upload")
 def interpolate_upload(
+    request: Request,
     t0: Annotated[UploadFile, File()],
     t2: Annotated[UploadFile, File()],
     t1: Annotated[UploadFile | None, File()] = None,
@@ -84,7 +86,7 @@ def interpolate_upload(
     size: Annotated[int, Form()] = DEFAULT_CROP,
     center: Annotated[str | None, Form()] = None,
     include_arrays: Annotated[bool, Form()] = False,
-) -> dict[str, Any]:
+) -> Response:
     """Same response as /v1/interpolate/indexed, from uploaded frames (`source: "upload"`)."""
     start = time.perf_counter()
     sensor = sensor or None
@@ -104,7 +106,14 @@ def interpolate_upload(
     # Live telemetry is per sensor, so only a known sensor is recorded.
     effective = sensor or (p0.sensor_guess if p0.sensor_guess in corpus.sensors() else None)
     payload = interpolation_payload(effective, a0, a2, truth, include_arrays)
-    return {
+    prov = provenance.build_upload(
+        effective,
+        {"T0": s0, "T1": s1, "T2": s2},
+        gap_min,
+        crop,
+        {"T0": a0, "T2": a2, "T1": truth},
+    )
+    result = {
         "sensor": sensor or p0.sensor_guess,
         "source": "upload",
         "t0": p0.filename,
@@ -114,5 +123,13 @@ def interpolate_upload(
         "crop": crop,
         **payload,
         "inputs": {"t0": s0, "t1": s1, "t2": s2},
+        "provenance": prov,
         "total_ms": round((time.perf_counter() - start) * 1000, 1),
     }
+    body = render_json(result)
+    files = [p.filename for p in (p0, p1, p2) if p is not None]
+    summary = runs.summarize(
+        result, {"size": size, "center": list(ctr) if ctr else None, "files": files}
+    )
+    run_id = runs.record(runs.user_of(request), summary, body)
+    return Response(content=body, media_type="application/json", headers={"X-Run-Id": run_id})

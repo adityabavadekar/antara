@@ -4,7 +4,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import typer
 
@@ -733,11 +733,12 @@ def compare(
     challenger: str = typer.Option(..., help="Challenger alias"),
     champion: str = typer.Option(..., help="Champion alias"),
     split: str = "test",
+    gate: bool = typer.Option(False, help="Exit 2 unless the challenger passes (CI model gate)"),
 ) -> None:
     """Report challenger against champion per sensor and gap. Reports only, never promotes.
 
     Uses each version's newest `eval-*` run on the split, else its training run's test
-    metrics. Exits 0 either way: moving `champion` is a human decision.
+    metrics. Exits 0 unless `--gate`: moving `champion` is a human decision.
     """
     from antara.config import get_params
     from antara.evaluation.scoring import compare_sides, comparison_table, side_for_alias
@@ -772,6 +773,8 @@ def compare(
             "champion_version": b.version,
         }
     )
+    if gate and not result["challenger_better"]:
+        raise typer.Exit(2)
 
 
 def _get_mlflow_uri() -> str:
@@ -783,13 +786,15 @@ def build_cache(
     input_root: str = typer.Option(..., help="Folder holding antara-<sensor>-frames datasets"),
     cache_dir: str | None = None,
     workers: int = 4,
+    sensors: str | None = typer.Option(None, help="Comma-separated; default params.data.sensors"),
 ) -> None:
     """Calibrate every frame once into the float16 training cache."""
     from antara.training.config import load_train_config
     from antara.training.data import build_frame_cache
 
     cfg = load_train_config("cache").with_overrides(
-        cache_dir=Path(cache_dir) if cache_dir else None
+        cache_dir=Path(cache_dir) if cache_dir else None,
+        sensors=tuple(sensors.split(",")) if sensors else None,
     )
     typer.echo(build_frame_cache(cfg, Path(input_root), workers=workers))
 
@@ -799,7 +804,7 @@ def train(
     run_name: str | None = typer.Option(
         None,
         help="MLflow run name and checkpoint folder; pass one to resume it. "
-        "Default: a fresh gap-unet-<UTC yyyymmdd-HHMM>",
+        "Default: a fresh <arch>-<UTC yyyymmdd-HHMM>",
     ),
     smoke: bool = typer.Option(False, help="Write a tiny synthetic checkpoint and exit"),
     trigger_reason: str | None = None,
@@ -814,12 +819,19 @@ def train(
     crop: int | None = None,
     lr: float | None = None,
     width: int | None = None,
+    arch: str | None = typer.Option(
+        None, help="gap_unet, a1_pyramid or rife; default params.train.arch"
+    ),
+    pretrained: str | None = typer.Option(
+        None, "--weights", help="Pretrained weights to start from (rife)"
+    ),
     loss: str | None = typer.Option(None, help="Enabled loss terms, e.g. l1,ssim"),
+    split: str | None = typer.Option(None, help="Train,val,test ratios, e.g. 0.7,0.1,0.2"),
     cache_dir: str | None = None,
     baseline: bool = typer.Option(False, help="Also log the linear-blend baseline run"),
     resume: bool = typer.Option(True, help="Continue from the run folder's last.pt if present"),
 ) -> None:
-    """Train GapUNet per params.yaml, tracked in MLflow; flags override params for experiments."""
+    """Train the interpolator per params.yaml, tracked in MLflow; flags override params for experiments."""
     if smoke:
         from antara.models.interpolator import train_smoke_checkpoint
 
@@ -829,18 +841,25 @@ def train(
         typer.echo(f"wrote smoke checkpoint: {checkpoint} (final_loss={final:.6f})")
         return
 
+    from datetime import UTC, datetime
+
     import mlflow
 
+    from antara.config import get_params
     from antara.training.config import load_train_config
     from antara.training.loop import fit
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    params = get_params()
     if run_name is None:
         # Unique by default, else an automated retrain resumes the previous run's last.pt.
-        from datetime import UTC, datetime
-
-        run_name = f"gap-unet-{datetime.now(UTC):%Y%m%d-%H%M}"
-    cfg = load_train_config(run_name)
+        prefix = (arch or params["train"]["arch"]).replace("_", "-")
+        run_name = f"{prefix}-{datetime.now(UTC):%Y%m%d-%H%M}"
+    if arch:
+        params = {**params, "train": {**params["train"], "arch": arch}}
+    cfg = load_train_config(run_name, params)
+    if pretrained:
+        cfg = cfg.with_overrides(arch_opts={**cfg.arch_opts, "weights": pretrained})
 
     def csv_of(value: str | None, cast: type = str) -> tuple | None:
         return tuple(cast(v) for v in value.split(",")) if value else None
@@ -860,6 +879,7 @@ def train(
         lr=lr,
         width=width,
         loss_weights=weights,
+        split_ratios=csv_of(split, float),
         cache_dir=Path(cache_dir) if cache_dir else None,
         group=group,
         note=note,
@@ -878,6 +898,12 @@ def evaluate(
     checkpoint: str | None = typer.Option(None, help="Local TorchScript checkpoint instead"),
     split: str = typer.Option("test", help="test or val"),
     cache_dir: str | None = typer.Option(None, help="Frame cache; default params/config"),
+    metrics_out: str | None = typer.Option(
+        None, help="Also write the scores as JSON (DVC metrics)"
+    ),
+    model_version: str | None = typer.Option(
+        None, help="Registry version a --checkpoint is, so compare can match it"
+    ),
 ) -> None:
     """Score a model per sensor and gap next to the linear blend, and log an `eval-*` run.
 
@@ -890,6 +916,7 @@ def evaluate(
     from antara.evaluation.scoring import score_split
     from antara.models import registry as reg
     from antara.training.config import load_train_config
+    from antara.training.model import ARCHITECTURES
 
     if bool(alias) == bool(checkpoint):
         raise typer.BadParameter("pass exactly one of --alias or --checkpoint")
@@ -914,6 +941,9 @@ def evaluate(
         crop_size=int(trained["crop_size"]) if "crop_size" in trained else None,
         sensors=tuple(trained["sensors"].split(",")) if trained.get("sensors") else None,
         gaps=tuple(int(g) for g in trained["gaps"].split(",")) if trained.get("gaps") else None,
+        split_ratios=tuple(float(r) for r in trained["split_ratios"].split(","))
+        if trained.get("split_ratios")
+        else None,
     )
     scored = score_split(model, cfg, split, device)
 
@@ -922,9 +952,13 @@ def evaluate(
         mlflow.set_tags(
             {
                 "group": reg.EVALUATION_GROUP,
-                "model": "GapUNet",
+                "model": ARCHITECTURES.get(trained.get("arch", "gap_unet"), "unknown"),
                 "alias": alias or "",
-                "model_version": version or str(path),
+                "model_name": get_settings().model_name,
+                # A bare version number is what `compare` matches eval runs on.
+                "model_version": version.rsplit("v", 1)[-1]
+                if version
+                else (model_version or str(path)),
                 "split": split,
                 "git_sha": _git_sha(get_settings().params_path.parent),
                 "mlflow.note.content": f"Scores {version or path} on the {split} split "
@@ -939,7 +973,13 @@ def evaluate(
         f"{version or path} on {split}: SSIM {m['ssim_mean']:.4f} (blend {b['ssim_mean']:.4f}), "
         f"L1 {m['l1_k_mean']:.3f} K (blend {b['l1_k_mean']:.3f} K)"
     )
-    _last_json({"model_version": version, "split": split, "model": m, "baseline": b})
+    result = {"model_version": version, "split": split, "model": m, "baseline": b}
+    if metrics_out:
+        import json
+
+        Path(metrics_out).parent.mkdir(parents=True, exist_ok=True)
+        Path(metrics_out).write_text(json.dumps(result, indent=2))
+    _last_json(result)
 
 
 @app.command()
@@ -1039,10 +1079,429 @@ def interpolate_batch(
     _last_json(result)
 
 
+def _card_markdown(name: str, alias: str, version: str | None, card: dict) -> str:
+    def cell(x: object) -> str:
+        return "n/a" if x is None else f"{x:.4f}" if isinstance(x, float) else str(x)
+
+    lines = [f"# {name}@{alias} (v{version or '?'})", "", "## Intended use", card["intended_use"]]
+    lines += ["", "## Out of scope", *(f"- {x}" for x in card["out_of_scope"])]
+    lines += [
+        "",
+        "## Data",
+        "| sensor | frames | train window | test window |",
+        "|---|---|---|---|",
+    ]
+    lines += [
+        f"| {d['sensor']} | {cell(d['frames'])} | {cell(d['train_window'])} "
+        f"| {cell(d['test_window'])} |"
+        for d in card["data_composition"]
+    ]
+    lines += [
+        "",
+        "## Test metrics (model vs linear blend)",
+        "| sensor | gap (min) | SSIM | blend SSIM | L1 (K) | blend L1 (K) |",
+        "|---|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {r['sensor']} | {r['gap_min']} | {cell(r['ssim'])} | {cell(r['blend_ssim'])} "
+        f"| {cell(r['l1_k'])} | {cell(r['blend_l1_k'])} |"
+        for r in card["per_sensor"]
+    ]
+    lines += ["", "## Known failure modes", *(f"- {x}" for x in card["known_failure_modes"])]
+    return "\n".join(lines) + "\n"
+
+
+@app.command("nowcast")
+def nowcast_cmd(
+    sensor: str = typer.Option("insat3ds", help="Sensor to watch"),
+    region: str | None = typer.Option(
+        None, help="Region id from display.regions; default region if omitted"
+    ),
+    out_dir: str | None = typer.Option(None, help="Default: <outputs>/alerts/<sensor>"),
+) -> None:
+    """Rapid cloud-top cooling alerts on the latest densified sequence; writes GeoJSON."""
+    import json
+    import os
+
+    from antara.config import get_params
+
+    os.environ.setdefault("ANTARA_MODEL_SOURCE", "registry")
+    from antara.serving.routes_corpus import _nowcast, latlon_center
+
+    params = get_params()
+    cfg = params.get("nowcast") or {}
+    center = None
+    if region:
+        pick = next((r for r in params["display"].get("regions", []) if r["id"] == region), None)
+        if pick is None:
+            raise typer.BadParameter(f"no region {region!r} in display.regions")
+        r, c = latlon_center(sensor, [pick["lat"], pick["lon"]])
+        center = f"{r},{c}"
+    result = _nowcast(sensor, int(cfg.get("frames", 6)), int(cfg.get("size", 512)), center)
+    out = Path(out_dir) if out_dir else get_settings().outputs_root / "alerts" / sensor
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = result["window"]["last"].replace(":", "").replace("-", "")
+    path = out / f"{sensor}_{region or 'default'}_{stamp}.geojson"
+    path.write_text(json.dumps(result["geojson"]))
+    counts = result["counts"]
+    typer.echo(
+        f"{sensor} {result['window']['first']} to {result['window']['last']}: "
+        f"{counts['warning']} warnings, {counts['watch']} watches -> {path}"
+    )
+    _last_json({"path": str(path), **counts, "window": result["window"]})
+
+
+@app.command("cross-validate")
+def cross_validate(
+    alias: str | None = typer.Option(None, help="Registry alias to score, e.g. champion"),
+    checkpoint: str | None = typer.Option(None, help="Local TorchScript checkpoint instead"),
+    cache_dir: str | None = typer.Option(None, help="Frame cache holding both sensors"),
+    size: int = typer.Option(768, help="Square region in pixels, centred on the default region"),
+    split: str = typer.Option("test", help="Window of the scored pairs: test, val or train"),
+    label: str | None = typer.Option(None, help="Run label; default the alias or file name"),
+) -> None:
+    """15-minute INSAT-3DS frames scored against INSAT-3DR, which scans at the 3DS midpoints."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import mlflow
+    import numpy as np
+    import torch
+
+    from antara.config import get_params
+    from antara.evaluation import cross_sensor as xs
+    from antara.models import registry as reg
+    from antara.serving import corpus, geo
+    from antara.training.config import load_train_config
+    from antara.training.data import FrameCache
+
+    if bool(alias) == bool(checkpoint):
+        raise typer.BadParameter("pass exactly one of --alias or --checkpoint")
+    params = get_params()
+    xcfg = params["data"].get("cross_validation") or {}
+    sensor, truth = str(xcfg.get("sensor", "insat3ds")), str(xcfg.get("truth", "insat3dr"))
+    geos = params["data"]["geos"]
+    mlflow.set_tracking_uri(_get_mlflow_uri())
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    version = None
+    if alias:
+        c = reg.client()
+        mv = reg.version_for_alias(c, alias)
+        version = f"{get_settings().model_name}:v{mv.version}"
+        path = reg.download_checkpoint(mv)
+    else:
+        path = Path(str(checkpoint))
+    model = reg.load_scripted(path, device)
+    name = label or alias or path.stem
+    cfg = load_train_config(f"xval-{name}").with_overrides(
+        cache_dir=Path(cache_dir) if cache_dir else None, sensors=(sensor, truth)
+    )
+    cache = FrameCache(cfg.cache_dir)
+    cadence = float(cfg.cadence_min[sensor])
+    found = xs.triples(cache.timestamps(sensor), cache.timestamps(truth), cadence, cfg.split_ratios)
+    if not any(t.split == split for t in found):
+        typer.echo(f"no {sensor} pairs with a {truth} midpoint in the {split} window", err=True)
+        raise typer.Exit(1)
+    shape = tuple(cache.frame(sensor, found[0].t0).shape)
+    p_s = geo.projection(geos[sensor], shape)
+    p_t = geo.projection(geos[truth], tuple(cache.frame(truth, found[0].t1).shape))
+    r0, c0, s = corpus.crop_window(shape, size, geo.default_center(sensor, shape))
+    lo, rng = cfg.norm_min_k, cfg.norm_range_k
+
+    def crop(sensor_id: str, t: Any) -> np.ndarray:
+        return np.asarray(cache.frame(sensor_id, t)[r0 : r0 + s, c0 : c0 + s], dtype=np.float32)
+
+    def truth_at(t: Any) -> np.ndarray:
+        return xs.reproject(cache.frame(truth, t), p_t, p_s, r0, c0, s)
+
+    # The two radiometers differ by a near-constant offset; measure it where no test pair is.
+    offsets = []
+    for t in [x for x in found if x.split == "train"][:60]:
+        d = truth_at(t.t1) - 0.5 * (crop(sensor, t.t0) + crop(sensor, t.t2))
+        if np.isfinite(d).mean() > 0.9:
+            offsets.append(float(np.nanmean(d)))
+    offset = float(np.median(offsets)) if offsets else 0.0
+
+    @torch.no_grad()
+    def predict(a0: np.ndarray, a2: np.ndarray) -> np.ndarray:
+        def norm(a: np.ndarray) -> torch.Tensor:
+            a = np.where(np.isfinite(a), a, np.nanmean(a))
+            return torch.from_numpy(np.clip((a - lo) / rng, 0, 1)).float()[None, None].to(device)
+
+        out = model(norm(a0), norm(a2), 0.5, float(cadence))
+        return out[0, 0].float().cpu().numpy() * rng + lo
+
+    rows: list[dict[str, Any]] = []
+    example: tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+    worst = -1.0
+    for t in [x for x in found if x.split == split]:
+        a0, a2 = crop(sensor, t.t0), crop(sensor, t.t2)
+        gt = truth_at(t.t1) - offset
+        pred = predict(a0, a2)
+        row = {
+            "t1": t.t1.isoformat(),
+            "model": xs.scores(pred, gt, rng),
+            "blend": xs.scores(0.5 * (a0 + a2), gt, rng),
+            "persistence": xs.scores(a0, gt, rng),
+        }
+        model_scores = xs.scores(pred, gt, rng)
+        if model_scores:
+            rows.append(row)
+            if model_scores["mae_k"] > worst:
+                worst = model_scores["mae_k"]
+                example = (t.t1.isoformat(), a0, pred, gt, a2)
+    summary = xs.summarize(rows)
+
+    mlflow.set_experiment(cfg.experiment)
+    with mlflow.start_run(run_name=f"eval-{name}-insat15-vs-{truth}"):
+        mlflow.set_tags(
+            {
+                "group": reg.EVALUATION_GROUP,
+                "kind": "cross-sensor",
+                "alias": alias or "",
+                "model_version": version or str(path),
+                "split": split,
+                "git_sha": _git_sha(get_settings().params_path.parent),
+                "mlflow.note.content": f"{cadence:g}-min {sensor} pairs; the midpoint is scored against "
+                f"the real {truth} scan reprojected to the {sensor} grid, offset removed.",
+            }
+        )
+        mlflow.log_params(
+            {
+                "sensor": sensor,
+                "truth": truth,
+                "region_px": s,
+                "region_origin": f"{r0},{c0}",
+                "gap_min": cadence,
+                "offset_pairs": len(offsets),
+            }
+        )
+        mlflow.log_metric("inter_sensor_offset_k", offset)
+        mlflow.log_metrics({f"{split}15/{k}": v for k, v in summary.items()})
+        mlflow.log_dict({"offset_k": offset, "rows": rows}, "cross_sensor/pairs.json")
+        if example is not None:
+            when, a0, pred, gt, a2 = example
+            fig, axes = plt.subplots(1, 5, figsize=(20, 4.4))
+            panels = [
+                (a0, "T0 (3DS)"),
+                (pred, "model"),
+                (gt, f"truth ({truth})"),
+                (a2, "T2 (3DS)"),
+                (np.abs(pred - gt), "|model - truth| K"),
+            ]
+            for ax, (img, title) in zip(axes, panels, strict=True):
+                ax.imshow(
+                    img,
+                    cmap="magma" if "|" in title else "inferno_r",
+                    vmin=0 if "|" in title else lo,
+                    vmax=15 if "|" in title else lo + rng,
+                )
+                ax.set_title(title)
+                ax.axis("off")
+            fig.suptitle(f"Hardest {split} pair, midpoint {when}")
+            fig.tight_layout()
+            mlflow.log_figure(fig, "cross_sensor/hardest_pair.png")
+            plt.close(fig)
+    typer.echo(
+        f"{int(summary['pairs'])} pairs, offset {offset:+.2f} K: MAE model "
+        f"{summary.get('model_mae_k', float('nan')):.2f} K, blend {summary.get('blend_mae_k', float('nan')):.2f} K, "
+        f"persistence {summary.get('persistence_mae_k', float('nan')):.2f} K"
+    )
+    _last_json({"offset_k": offset, **summary})
+
+
+@app.command("explain")
+def explain_cmd(
+    alias: str | None = typer.Option(None, help="Registry alias to explain, e.g. champion"),
+    checkpoint: str | None = typer.Option(None, help="Local TorchScript checkpoint instead"),
+    split: str = typer.Option("test", help="test or val"),
+    cache_dir: str | None = typer.Option(None, help="Frame cache; default params/config"),
+    crops_per_key: int = typer.Option(96, help="Evaluation crops per sensor x gap"),
+    crop: int | None = typer.Option(None, help="Crop size; default the run's, else params"),
+) -> None:
+    """SHAP and LIME on a surrogate of per-crop SSIM; logs an `xai-*` run to MLflow."""
+    import tempfile
+
+    import mlflow
+    import torch
+
+    from antara import explain
+    from antara.evaluation.scoring import SPLIT_SEEDS
+    from antara.models import registry as reg
+    from antara.training.config import load_train_config
+    from antara.training.data import FrameCache, TripletIndex, fixed_eval_set
+
+    if bool(alias) == bool(checkpoint):
+        raise typer.BadParameter("pass exactly one of --alias or --checkpoint")
+    mlflow.set_tracking_uri(_get_mlflow_uri())
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    version, trained = None, {}
+    if alias:
+        c = reg.client()
+        mv = reg.version_for_alias(c, alias)
+        version = f"{get_settings().model_name}:v{mv.version}"
+        path = reg.download_checkpoint(mv)
+        trained = c.get_run(reg.source_run_id(mv)).data.params
+    else:
+        path = Path(str(checkpoint))
+    model = reg.load_scripted(path, device)
+    cfg = load_train_config(f"xai-{alias or path.stem}").with_overrides(
+        cache_dir=Path(cache_dir) if cache_dir else None,
+        crop_size=crop or (int(trained["crop_size"]) if "crop_size" in trained else None),
+        split_ratios=tuple(float(r) for r in trained["split_ratios"].split(","))
+        if trained.get("split_ratios")
+        else None,
+    )
+    cache = FrameCache(cfg.cache_dir)
+    sets = fixed_eval_set(
+        cache, TripletIndex(cache, cfg), cfg, split, crops_per_key, seed=SPLIT_SEEDS[split]
+    )
+    df = explain.crop_records(model, sets, device, cfg)
+    if len(df) < 5:
+        typer.echo(
+            f"only {len(df)} {split} crops of {cfg.crop_size} px: too few to explain", err=True
+        )
+        raise typer.Exit(1)
+    result = explain.explain(df)
+    shap_values = result.pop("_shap_values")
+
+    mlflow.set_experiment(cfg.experiment)
+    with mlflow.start_run(run_name=f"xai-{alias or path.stem}-{split}"):
+        mlflow.set_tags(
+            {
+                "group": "explainability",
+                "alias": alias or "",
+                "model_version": version or str(path),
+                "split": split,
+                "git_sha": _git_sha(get_settings().params_path.parent),
+                "mlflow.note.content": "Which scene conditions lower SSIM: a gradient-boosted "
+                "surrogate of per-crop SSIM, explained by SHAP (global) and LIME (worst crops).",
+            }
+        )
+        mlflow.log_params({"crops": len(df), "surrogate": result["surrogate"], "split": split})
+        mlflow.log_metric("surrogate_r2_cv", result["surrogate_r2_cv"])
+        for r in result["importance"]:
+            mlflow.log_metric(f"shap/{r['feature']}", r["mean_abs_shap"])
+        mlflow.log_dict(result, "explain/attribution.json")
+        mlflow.log_figure(
+            explain.summary_figure(df, {**result, "_shap_values": shap_values}),
+            "explain/shap_summary.png",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            df.to_csv(Path(tmp) / "crops.csv", index=False)
+            mlflow.log_artifact(str(Path(tmp) / "crops.csv"), "explain")
+    top = ", ".join(r["label"] for r in result["importance"][:3])
+    typer.echo(f"surrogate R2 {result['surrogate_r2_cv']:.3f} on {len(df)} crops; top: {top}")
+    _last_json(
+        {k: v for k, v in result.items() if k != "worst_cases"}
+        | {"cases": len(result["worst_cases"])}
+    )
+
+
 @app.command("model-card")
-def model_card(alias: str = "champion") -> None:
-    """Generate the model card from the registry: metrics, limitations, intended use."""
-    raise NotImplementedError
+def model_card(
+    alias: str = "champion",
+    out_dir: str | None = typer.Option(None, help="Default: <outputs>/reports"),
+) -> None:
+    """Write the model card for a registry alias as JSON and Markdown."""
+    import json
+    import os
+
+    from antara.serving import registry
+    from antara.serving.model_card import build_card
+
+    previous = os.environ.get("ANTARA_MODEL_ALIAS")
+    os.environ["ANTARA_MODEL_ALIAS"] = alias
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        registry.clear_cache()
+        reg = registry.model_registry()
+    finally:
+        if previous is None:
+            os.environ.pop("ANTARA_MODEL_ALIAS", None)
+        else:
+            os.environ["ANTARA_MODEL_ALIAS"] = previous
+        get_settings.cache_clear()
+    if reg.get("registry") is None:
+        typer.echo(f"no model card: {reg.get('registry_reason')}", err=True)
+        raise typer.Exit(1)
+    card = build_card(reg)
+    version = reg["registry"].get("version")
+    out = Path(out_dir) if out_dir else settings.outputs_root / "reports"
+    out.mkdir(parents=True, exist_ok=True)
+    stem = f"model_card_{alias}"
+    (out / f"{stem}.json").write_text(json.dumps({"version": version, **card}, indent=2))
+    (out / f"{stem}.md").write_text(_card_markdown(settings.model_name, alias, version, card))
+    typer.echo(f"wrote {out / stem}.md and .json for {settings.model_name} v{version}")
+    _last_json({"alias": alias, "version": version, "path": str(out / f"{stem}.md")})
+
+
+user_app = typer.Typer(help="API sign-in accounts. There is no self sign-up.")
+app.add_typer(user_app, name="user")
+
+
+def _user_call(fn: Any, *args: object) -> None:
+    try:
+        fn(*args)
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+
+
+@user_app.command("add")
+def user_add(email: str) -> None:
+    """Create an account; prompts for the password."""
+    from antara.serving import auth
+
+    password = typer.prompt("Password", hide_input=True, confirmation_prompt=True)
+    _user_call(auth.add_user, email, password)
+    typer.echo(f"added {auth.normalize_email(email)}")
+
+
+@user_app.command("passwd")
+def user_passwd(email: str) -> None:
+    """Set a new password and sign the user out everywhere."""
+    from antara.serving import auth
+
+    password = typer.prompt("New password", hide_input=True, confirmation_prompt=True)
+    _user_call(auth.set_password, email, password)
+    typer.echo(f"password changed for {email}")
+
+
+@user_app.command("disable")
+def user_disable(email: str) -> None:
+    """Block sign-in and end every session."""
+    from antara.serving import auth
+
+    _user_call(auth.set_active, email, False)
+    typer.echo(f"disabled {email}")
+
+
+@user_app.command("enable")
+def user_enable(email: str) -> None:
+    from antara.serving import auth
+
+    _user_call(auth.set_active, email, True)
+    typer.echo(f"enabled {email}")
+
+
+@user_app.command("revoke")
+def user_revoke(email: str) -> None:
+    """End every session of the user; the password stays."""
+    from antara.serving import auth
+
+    _user_call(auth.revoke, email)
+    typer.echo(f"revoked sessions of {email}")
+
+
+@user_app.command("list")
+def user_list() -> None:
+    from antara.serving import auth
+
+    for u in auth.list_users():
+        typer.echo(f"{u['email']}  {'active' if u['active'] else 'disabled'}")
 
 
 @app.command()

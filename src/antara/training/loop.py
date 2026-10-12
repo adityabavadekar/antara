@@ -16,7 +16,7 @@ from antara.training.data import FrameCache, TripletIndex, fixed_eval_set, train
 from antara.training.figures import gap_figure, history_figure, triplet_figure
 from antara.training.losses import LossComputer
 from antara.training.metrics import evaluate
-from antara.training.model import build_model
+from antara.training.model import ARCHITECTURES, build_model
 from antara.training.tracking import RunLogger, log_baseline_run
 
 log = logging.getLogger(__name__)
@@ -113,7 +113,7 @@ def fit(cfg: TrainConfig, resume: bool = True) -> dict[str, float]:
     base_val = evaluate(None, val_sets, device, cfg, losses)
     base_test = evaluate(None, test_sets, device, cfg, losses)
 
-    model = build_model(cfg.width, cfg.residual_scale).to(device)
+    model = build_model(cfg.arch, cfg.width, cfg.residual_scale, cfg.arch_opts).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.OneCycleLR(
         opt, max_lr=cfg.lr, total_steps=cfg.epochs * cfg.steps_per_epoch, pct_start=cfg.pct_start
@@ -243,7 +243,7 @@ def fit(cfg: TrainConfig, resume: bool = True) -> dict[str, float]:
         tracker.log_model(
             model,
             {
-                "architecture": "GapUNet",
+                "architecture": ARCHITECTURES[cfg.arch],
                 "params_count": sum(p.numel() for p in model.parameters()),
                 "selection_metric": "val/ssim_mean",
                 "selection_mode": "max",

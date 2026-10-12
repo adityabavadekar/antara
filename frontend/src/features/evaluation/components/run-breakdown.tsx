@@ -13,9 +13,9 @@ import type { EvalRun, MetricSpec } from "@/lib/api";
 import { metricSpec, summaryMetrics } from "@/lib/config";
 import { setUrlParams } from "@/lib/url-state";
 import { cn } from "@/lib/utils";
-import { MATRIX_METRICS, cellsOf, isBaseline, type Cell, type Metric } from "@/features/evaluation/analysis";
+import { MATRIX_METRICS, cellsOf, isBaseline, type Cell, type Metric, ssimDomain } from "@/features/evaluation/analysis";
 import { BaselineTable } from "@/features/evaluation/components/baseline-table";
-import { DegradationChart, ssimDomain } from "@/features/evaluation/components/degradation-chart";
+import { DegradationChart } from "@/features/evaluation/components/degradation-chart";
 import { GapBarChart } from "@/features/evaluation/components/gap-bar-chart";
 
 /** Run, metric and sensors live in the URL (`?run=&metric=&sensors=`). */

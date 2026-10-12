@@ -105,3 +105,12 @@ export function defaultRunId(runs: EvalRun[], baseline: EvalRun | null, servedRu
   if (servedRunId && withKeys.some((r) => r.run_id === servedRunId)) return servedRunId;
   return withKeys.find((r) => r.run_id !== baseline?.run_id)?.run_id ?? withKeys[0]?.run_id;
 }
+
+/** Shared y-domain over every model and blend SSIM, padded and rounded to 0.05. */
+export function ssimDomain(cells: Cell[]): [number, number] {
+  const v = cells.flatMap((c) => [c.model.ssim, c.blend.ssim]).filter((x): x is number => x != null);
+  if (!v.length) return [0, 1];
+  const lo = Math.max(0, Math.floor((Math.min(...v) - 0.02) * 20) / 20);
+  const hi = Math.min(1, Math.ceil((Math.max(...v) + 0.02) * 20) / 20);
+  return [lo, hi > lo ? hi : lo + 0.05];
+}

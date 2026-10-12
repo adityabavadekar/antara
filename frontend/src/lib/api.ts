@@ -1,6 +1,41 @@
 /** Single place the API base URL is resolved, so no route hardcodes it. */
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
 
+let browserToken: Promise<string | null> | null = null;
+
+/** Server: the session cookie. Browser: the same token, fetched once from the same-origin route. */
+async function bearer(): Promise<Record<string, string>> {
+  let token: string | null = null;
+  if (typeof window === "undefined") {
+    const { cookies } = await import("next/headers");
+    const { SESSION_COOKIE } = await import("@/lib/session");
+    token = (await cookies()).get(SESSION_COOKIE)?.value ?? null;
+  } else {
+    browserToken ??= fetch("/api/auth/token", { cache: "no-store" })
+      .then((r) => (r.ok ? (r.json() as Promise<{ token: string }>) : null))
+      .then((b) => b?.token ?? null)
+      .catch(() => null);
+    token = await browserToken;
+  }
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function authHeaders(extra?: HeadersInit): Promise<Record<string, string>> {
+  return { Accept: "application/json", ...(await bearer()), ...(extra as Record<string, string> | undefined) };
+}
+
+/** A 401 means the session ended (expired, revoked or disabled): back to the sign-in page. */
+export async function signInAgain(): Promise<never> {
+  const next = typeof window === "undefined" ? "" : `?next=${encodeURIComponent(location.pathname + location.search)}`;
+  if (typeof window === "undefined") {
+    const { redirect } = await import("next/navigation");
+    redirect("/login?expired=1");
+  }
+  browserToken = null;
+  if (location.pathname !== "/login") location.assign(`/login${next}${next ? "&" : "?"}expired=1`);
+  return new Promise<never>(() => {});
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -14,9 +49,10 @@ export class ApiError extends Error {
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     ...init,
-    headers: { Accept: "application/json", ...init?.headers },
+    headers: await authHeaders(init?.headers),
     cache: "no-store",
   });
+  if (res.status === 401) await signInAgain();
   if (!res.ok) {
     throw new ApiError(`${init?.method ?? "GET"} ${path} returned ${res.status}`, res.status);
   }
@@ -29,12 +65,13 @@ export async function apiDetail<T>(path: string, init?: RequestInit): Promise<T>
   try {
     res = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { Accept: "application/json", ...init?.headers },
+      headers: await authHeaders(init?.headers),
       cache: "no-store",
     });
   } catch {
     throw new ApiError(`${init?.method ?? "GET"} ${path}: API unreachable at ${API_BASE}`, 0);
   }
+  if (res.status === 401) await signInAgain();
   if (!res.ok) {
     let detail = "";
     try {
@@ -94,6 +131,11 @@ export type SensorInfo = {
   cadence_min: number;
   gaps_min: number[];
   local_frames: number;
+  sub_lon_deg?: number | null;
+  default_region?: { lat: number; lon: number; label: string } | null;
+  regions?: { id: string; label: string; lat: number; lon: number }[];
+  dataset_url?: string | null;
+  attribution?: string | null;
 };
 
 export type BtClass = { below_k: number | null; label: string };
@@ -116,7 +158,14 @@ export type AppConfig = {
   bt_classes: BtClass[];
   legend_ticks_k: number[];
   legend_zones_k: LegendZone[];
-  crop: { sizes: number[]; default: number; timeline_default: number; min: number; max: number };
+  crop: {
+    sizes: number[];
+    default: number;
+    timeline_default: number;
+    timeline_max_frames?: number;
+    min: number;
+    max: number;
+  };
   upload: { max_bytes: number; formats: string[]; default_gap_min: number };
   colormaps: { thermal: { stops: ColorStops }; error: { stops: ColorStops } };
   metrics: MetricSpec[];
@@ -289,6 +338,21 @@ export type TimelineFrame = {
   t: string;
   kind: "native" | "interpolated";
   image: ThermalImage;
+  /** 8-bit BT for the probe; absent on an older API. */
+  array?: BtArray | null;
+  /** The file behind a native frame, or the pair a synthesized one was made from. */
+  source?: {
+    kind: string;
+    granule?: string | null;
+    file?: string | null;
+    path?: string | null;
+    dataset?: string | null;
+    sha256?: string | null;
+    calibration?: string | null;
+    band?: string | null;
+    from?: [string, string];
+    files?: [string, string];
+  } | null;
 };
 
 export type SkippedPair = { t0: string; t2: string; reason: string };
@@ -304,6 +368,7 @@ export type Timeline = {
   model_ms?: number;
   backend?: string;
   model_version?: string;
+  geo?: import("@/lib/geo").CropGeo | null;
 };
 
 // POST /v1/drift/check and GET /v1/monitoring/status
@@ -409,9 +474,45 @@ export type ModelInfo = Availability & {
   lineage: Record<string, string> | null;
   /** API contract v2; absent on an older API. */
   card?: ModelCard | null;
+  /** Promotion gate for the challenger alias; null without one. */
+  gate?: {
+    metric: string;
+    challenger_version: string;
+    champion_version: string;
+    passed: boolean;
+    mean: { challenger: number | null; champion: number | null; gain: number | null };
+    regressions: { sensor: string; gap_min: number | null; gain?: number | null; reason: string }[];
+  } | null;
   mlflow_run_url?: string | null;
   mlflow_model_url?: string | null;
 };
+
+export type Attribution = Availability & {
+  target?: string;
+  crops?: number;
+  surrogate?: string;
+  surrogate_r2_cv?: number;
+  importance?: { feature: string; label: string; mean_abs_shap: number; direction: number }[];
+  worst_cases?: {
+    sensor: string;
+    gap_min: number;
+    ssim?: number;
+    predicted: number;
+    reasons: { rule: string; weight: number }[];
+  }[];
+  run_name?: string;
+  model_version?: string | null;
+  mlflow_run_url?: string | null;
+};
+
+export type Insight = {
+  id: string;
+  title: string;
+  text: string;
+  tone: "good" | "warn" | "info";
+};
+
+export type Insights = { model: Insight[]; corpus: Insight[]; model_version: string | null; run_name: string | null };
 
 /** Failure modes are API-derived statements, never written here. */
 export type ModelCard = {
@@ -528,13 +629,19 @@ export async function probe<T>(path: string, init?: RequestInit & { timeoutMs?: 
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const outer = rest.signal;
   if (outer) outer.addEventListener("abort", () => ctl.abort(), { once: true });
+  const headers = await authHeaders(rest.headers);
+  let unauthorized = false;
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...rest,
       signal: ctl.signal,
-      headers: { Accept: "application/json", ...rest.headers },
+      headers,
       cache: "no-store",
     });
+    if (res.status === 401) {
+      unauthorized = true;
+      return { state: "error", message: "Signed out" };
+    }
     if (res.status === 404 || res.status === 405) {
       return { state: "missing", message: `GET ${path} returned ${res.status}` };
     }
@@ -548,6 +655,8 @@ export async function probe<T>(path: string, init?: RequestInit & { timeoutMs?: 
     };
   } finally {
     clearTimeout(timer);
+    // Outside the try: redirect() works by throwing, which the catch above would swallow.
+    if (unauthorized) await signInAgain();
   }
 }
 

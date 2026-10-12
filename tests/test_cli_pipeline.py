@@ -198,3 +198,55 @@ def test_interpolate_batch_writes_netcdf(pipeline) -> None:
     with netCDF4.Dataset(path) as ds:
         # 40 observed frames 30 min apart densify to 79 at 15 min.
         assert len(ds.dimensions["time"]) == 79
+
+
+def test_model_card_writes_markdown_and_json(pipeline) -> None:
+    code, out = _cli("model-card", "--alias", "champion")
+    assert code == 0, out
+    md = Path(_last_json(out)["path"])
+    assert md.read_text().startswith("# antara-interpolator@champion")
+    card = json.loads(md.with_suffix(".json").read_text())
+    assert card["per_sensor"][0]["sensor"] == "insat3ds"
+    code, out = _cli("model-card", "--alias", "nope")
+    assert code == 1
+
+
+def test_compare_gate_fails_a_challenger_that_is_not_better(pipeline) -> None:
+    # Both aliases come from the same run, so the challenger cannot be better.
+    _cli("register", "--alias", "challenger")
+    code, out = _cli("compare", "--challenger", "challenger", "--champion", "champion", "--gate")
+    assert code == 2, out
+    assert _last_json(out)["challenger_better"] is False
+
+
+def test_explain_logs_an_xai_run(pipeline) -> None:
+    ckpt = pipeline["root"] / "runs" / "tiny" / "champion.pt"
+    code, out = _cli(
+        "explain",
+        "--checkpoint",
+        str(ckpt),
+        "--cache-dir",
+        str(pipeline["root"] / "cache"),
+        "--crops-per-key",
+        "24",
+        "--crop",
+        "32",
+    )
+    assert code == 0, out
+    assert _last_json(out)["importance"]
+    run = pipeline["client"].search_runs(
+        [mlflow.get_experiment_by_name("antara-cli-test").experiment_id],
+        filter_string="tags.group = 'explainability'",
+    )[0]
+    assert "explain/attribution.json" in [
+        a.path for a in pipeline["client"].list_artifacts(run.info.run_id, "explain")
+    ]
+
+
+def test_compare_prefers_eval_runs_on_identical_crops(pipeline) -> None:
+    cache = str(pipeline["root"] / "cache")
+    code, out = _cli("evaluate", "--alias", "champion", "--cache-dir", cache)
+    assert code == 0, out
+    code, out = _cli("compare", "--challenger", "challenger", "--champion", "champion")
+    assert code == 0, out
+    assert "eval run eval-champion-test" in out

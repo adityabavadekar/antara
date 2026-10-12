@@ -212,7 +212,7 @@ export function UploadSource({
         ]}
       />
       <fieldset className="flex min-w-0 flex-col gap-1">
-        <legend className="mb-1 text-xs text-ink-muted">Crop centre (blank = frame centre)</legend>
+        <legend className="mb-1 text-xs text-ink-muted">Crop centre (blank = sensor default region, else frame centre)</legend>
         <div className="flex gap-2">
           <label className="sr-only" htmlFor="up-row">Centre row</label>
           <Input id="up-row" inputMode="numeric" placeholder="row" value={row} onChange={(e) => setRow(e.target.value)} aria-invalid={centerInvalid || undefined} className="bg-surface tabular" />

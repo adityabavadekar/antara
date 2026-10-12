@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from antara import monitoring
 from antara.config import get_params, get_settings
 from antara.data.eda import read_index
-from antara.serving import cache, registry, telemetry
+from antara.serving import cache, metrics, registry, telemetry
 
 log = logging.getLogger(__name__)
 
@@ -504,22 +504,60 @@ def _settings_key() -> dict[str, Any]:
     }
 
 
+def _gate() -> dict[str, Any] | None:
+    """`compare --gate` for the challenger alias, as shown to reviewers; None without one."""
+    try:
+        return registry.cached("gate", _compute_gate)
+    except registry.RegistryUnavailableError:
+        return None
+
+
+def _compute_gate() -> dict[str, Any]:
+    from antara.evaluation.scoring import compare_sides, side_for_alias
+    from antara.models import registry as reg
+
+    cfg = _params().get("promote") or {}
+    metric = str(cfg.get("metric", "ssim"))
+    c = reg.client()
+    exp = reg.experiment_id(c)
+    a = side_for_alias(c, exp, str(cfg.get("challenger_alias", "challenger")), metric)
+    b = side_for_alias(c, exp, str(cfg.get("champion_alias", "champion")), metric)
+    r = compare_sides(
+        a,
+        b,
+        metric,
+        require_no_sensor_regression=bool(cfg.get("require_no_sensor_regression", True)),
+        min_value=cfg.get("min_value"),
+    )
+    return {
+        "metric": metric,
+        "challenger_version": a.version,
+        "champion_version": b.version,
+        "passed": bool(r["challenger_better"]),
+        "mean": r["mean"],
+        "regressions": r["regressions"],
+    }
+
+
 def _model_info() -> dict[str, Any]:
     from antara.serving.model_card import build_card
 
     settings = get_settings()
     reg = registry.model_registry()
     rec = reg.get("registry") or {}
-    return {
+    info = {
         "available": True,
         "name": settings.model_name,
         "alias": settings.model_alias,
         "serving": _serving(),
         **reg,
         "card": build_card(reg),
+        "gate": _gate(),
         "mlflow_run_url": registry.run_url(rec.get("experiment_id"), rec.get("run_id")),
         "mlflow_model_url": registry.model_version_url(settings.model_name, rec.get("version")),
     }
+    metrics.record_model(info)
+    return info
 
 
 @router.get("/v1/evaluation/runs", response_model=None)
