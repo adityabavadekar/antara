@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ExternalLink } from "@/components/layout/external-link";
 import { EmptyState, Panel, ProbeNotice, Row, Rows } from "@/components/layout/panel";
 import { mlflowModelVersionLink, mlflowRunLink, type ModelInfo, type Probe } from "@/lib/api";
-import { getMetricSpecs } from "@/lib/config";
+import { getMetricSpecs, getSensorLabel } from "@/lib/config";
 import { fmtNum, fmtTime } from "@/lib/format";
 import { challengerVersion, servingVersion, type ScoreRow } from "@/lib/model";
 import { Scorecard } from "@/features/model/components/scorecard";
@@ -34,6 +34,7 @@ export async function ModelInProductionCard({
   const challenger = data ? challengerVersion(data) : null;
   const ssim = reg?.metrics?.["test/ssim_mean"];
   const [ssimSpec] = await getMetricSpecs("ssim");
+  const sensorLabel = await getSensorLabel();
 
   return (
     <Panel
@@ -50,14 +51,21 @@ export async function ModelInProductionCard({
       {data ? (
         <>
           {challenger ? (
-            <div role="status" className="mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn/5 px-3 py-2 text-sm">
+            <div role="status" className={`mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm ${data.gate && !data.gate.passed ? "border-error/40 bg-error/5" : "border-warn/40 bg-warn/5"}`}>
               <Hourglass aria-hidden className="size-4 shrink-0 text-warn" />
               <p className="min-w-0 flex-1">
-                <span className="font-medium">Challenger v{challenger.version.version} awaiting approval</span>
-                <span className="text-muted-foreground">
-                  {" "}
-                  · {ssimSpec.label} {fmtNum(challenger.version.test_ssim_mean, ssimSpec.digits)} vs{" "}
+                <span className="font-medium">
+                  Challenger v{challenger.version.version}
+                  {data.gate ? (data.gate.passed ? ": passes the promotion gate, awaiting approval" : ": fails the promotion gate") : " awaiting approval"}
+                </span>
+                <span className="block text-muted-foreground">
+                  Mean {ssimSpec.label} {fmtNum(challenger.version.test_ssim_mean, ssimSpec.digits)} vs{" "}
                   {fmtNum(ssim, ssimSpec.digits)}
+                  {data.gate?.regressions?.length
+                    ? `; worse on ${data.gate.regressions.map((r) => sensorLabel(r.sensor)).join(", ")}${
+                        data.gate.regressions[0]?.gain != null ? ` (${data.gate.regressions[0].gain.toFixed(4)})` : ""
+                      }, so it is not promoted`
+                    : ""}
                 </span>
               </p>
               <ExternalLink href={mlflowModelVersionLink(mlflow, data.name, challenger.version.version)} className="text-sm">

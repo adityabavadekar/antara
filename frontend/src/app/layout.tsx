@@ -3,11 +3,11 @@ import { Geist } from "next/font/google";
 
 import { ConfigProvider } from "@/components/config-provider";
 import { Unavailable } from "@/components/layout/panel";
-import { contrastBootScript } from "@/lib/contrast";
 import { getConfig } from "@/lib/config";
 import { Shell } from "@/components/layout/shell";
 import { SkipToMain } from "@/components/layout/skip-to-main";
 import { ThemeProvider } from "@/components/layout/theme-provider";
+import { contrastBootScript } from "@/lib/contrast";
 import { cn } from "@/lib/utils";
 import "./globals.css";
 
@@ -23,7 +23,6 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html lang="en" className={cn("font-sans", geist.variable)} suppressHydrationWarning>
       <head>
-        {/* Applies a saved high-contrast choice before first paint. */}
         <script dangerouslySetInnerHTML={{ __html: contrastBootScript }} />
       </head>
       <body className="antialiased">

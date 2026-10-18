@@ -1,0 +1,300 @@
+# Small-data profile for the Airflow demo; see docs/MLOPS.md.
+data:
+  sensors:
+  - goes19
+  - insat3ds
+  ingest_order:
+  - goes19
+  windows:
+  - name: premonsoon_convection_n_india
+    start: '2026-04-18'
+    end: '2026-04-23'
+    regime: convective
+  - name: severe_convection_e_india
+    start: '2026-05-12'
+    end: '2026-05-17'
+    regime: convective
+  - name: cyclone_ditwah_bob
+    start: '2025-11-26'
+    end: '2025-12-04'
+    regime: cyclone
+  bands:
+    goes19: C13
+    himawari9: B13
+    insat3ds: TIR1
+    insat3dr: TIR1
+  cadence_min:
+    goes19: 10
+    himawari9: 10
+    insat3ds: 30
+    insat3dr: 30
+  cadence_tolerance_min:
+    goes19: 2.5
+    himawari9: 1.0
+    insat3ds: 3.0
+    insat3dr: 3.0
+  sensor_labels:
+    goes19: GOES-19
+    himawari9: Himawari-9
+    insat3ds: INSAT-3DS
+    insat3dr: INSAT-3DR
+  geos:
+    goes19:
+      sub_lon_deg: -75.2
+      step_urad: 56.0
+      native_px: 5424
+    himawari9:
+      sub_lon_deg: 140.7
+      step_urad: 55.89
+      native_px: 5500
+    insat3ds:
+      sub_lon_deg: 82.0
+      step_urad: 111.77
+      native_px: 2816
+    insat3dr:
+      sub_lon_deg: 74.0
+      step_urad: 111.77
+      native_px: 2816
+  cross_validation:
+    sensor: insat3ds
+    truth: insat3dr
+  dataset_url: https://www.kaggle.com/datasets/pad1tya/antara-{sensor}-frames
+  batch_sensor: insat3ds
+display:
+  bt_display_k:
+  - 180.0
+  - 330.0
+  error_display_k:
+  - 0.0
+  - 15.0
+  legend_ticks_k:
+  - 180
+  - 210
+  - 240
+  - 273.15
+  - 300
+  - 330
+  legend_zones_k:
+  - from_k: 180
+    to_k: 210
+    label: Severe cores
+  - from_k: 210
+    to_k: 240
+    label: Deep convection, cirrus
+  - from_k: 240
+    to_k: 273.15
+    label: Mid and low cloud
+  - from_k: 273.15
+    to_k: 330
+    label: Ocean, land surface
+  bt_classes:
+  - below_k: 150
+    label: Space or off-disk
+  - below_k: 210
+    label: Overshooting top or severe core
+  - below_k: 225
+    label: Deep convective cloud
+  - below_k: 240
+    label: High cirrus
+  - below_k: 260
+    label: Mid-level cloud
+  - below_k: 273.15
+    label: Low cloud, below freezing
+  - below_k: 295
+    label: Ocean or marine boundary layer
+  - below_k: null
+    label: Warm land surface
+  crop_sizes:
+  - 256
+  - 384
+  - 512
+  crop_default: 512
+  regions:
+  - id: central-india
+    label: Central India
+    lat: 22.0
+    lon: 79.0
+  - id: bay-of-bengal
+    label: Bay of Bengal
+    lat: 15.0
+    lon: 88.0
+  - id: arabian-sea
+    label: Arabian Sea
+    lat: 15.0
+    lon: 65.0
+  - id: himalaya
+    label: Himalaya
+    lat: 30.5
+    lon: 80.0
+  - id: northeast-india
+    label: Northeast India
+    lat: 26.0
+    lon: 92.5
+  - id: peninsula
+    label: Southern Peninsula
+    lat: 12.0
+    lon: 77.5
+  - id: sri-lanka
+    label: Sri Lanka and Maldives
+    lat: 6.0
+    lon: 78.0
+  - id: florida
+    label: Florida Straits
+    lat: 25.0
+    lon: -80.0
+  - id: gulf-of-mexico
+    label: Gulf of Mexico
+    lat: 25.0
+    lon: -90.0
+  - id: kyushu
+    label: Kyushu, Japan
+    lat: 32.0
+    lon: 131.0
+  - id: south-china-sea
+    label: South China Sea
+    lat: 15.0
+    lon: 115.0
+  default_region:
+    goes19:
+      lat: 25.0
+      lon: -80.0
+      label: Florida Straits
+    himawari9:
+      lat: 32.0
+      lon: 131.0
+      label: Kyushu, Japan
+    insat3ds:
+      lat: 22.0
+      lon: 79.0
+      label: Central India
+ingest:
+  store_dtype: float16
+  min_free_gb: 2.0
+  max_stored_gb: 1.5
+  batch_size: 8
+  list_workers: 12
+  fetch_ahead: 2
+  segment_workers: 10
+  lookback_days: 1
+  limit_per_sensor: 3
+publish:
+  owner: null
+  slug_template: '{owner}/antara-{sensor}-frames'
+  title_template: Antara {sensor} TIR frames
+  keep_versions: true
+  attribution:
+    goes19: NOAA GOES-19 ABI L1b, US Government work, public domain. Via the NOAA Open Data Dissemination
+      programme on AWS.
+    himawari9: JMA Himawari-9 AHI, redistributed by NOAA on AWS. Attribution to the Japan Meteorological
+      Agency.
+    insat3ds: ISRO INSAT-3DS TIR1 via MOSDAC. Licensed, attribution required, redistribution restricted.
+calibrate:
+  bt_valid_min: 150.0
+  bt_valid_max: 350.0
+features:
+  bt_norm_min: null
+  bt_norm_max: null
+  crop_size: 64
+  crops_per_frame: 8
+  roi_mode: most_active
+  roi_sample_frames: 6
+  repair_kernel: 3
+  augment:
+    hflip: true
+    vflip: true
+    rot90: true
+    intensity_jitter_k: 2.0
+split:
+  mode: event_window_chronological
+  ratios:
+    train: 0.4
+    val: 0.4
+    test: 0.2
+  min_windows_per_sensor_per_split: 1
+triplets:
+  tolerance_min: 1.0
+  gap_strides_min:
+  - 20
+  - 60
+  condition_on_gap: true
+train:
+  arch: gap_unet
+  seed: 42
+  epochs: 1
+  steps_per_epoch: 20
+  batch_size: 4
+  lr: 0.002
+  optimizer: adamw
+  weight_decay: 0.0001
+  scheduler: onecycle
+  pct_start: 0.1
+  grad_clip_norm: 1.0
+  amp: false
+  early_stop_patience: 1
+  loss:
+    l1: 1.0
+    ssim: 0.2
+    gradient: 0.1
+model:
+  gap_unet:
+    width: 8
+    residual_scale: 0.25
+  a1_pyramid:
+    pyramid_levels: 3
+    base_channels: 32
+    explicit_occlusion: true
+    width: 32
+    residual_scale: 0.25
+  rife:
+    width: 32
+    residual_scale: 0.0
+    weights: null
+  a2_field:
+    latent_dim: 128
+    time_encoding_freqs: 8
+    decoder_blocks: 6
+  a3_advect:
+    inherit: a1_pyramid
+evaluate:
+  ssim_data_range: null
+  cloud_dice_thresholds_k:
+  - 240.0
+  - 260.0
+  report_per_sensor: true
+  report_per_regime: true
+  report_per_gap_duration: true
+promote:
+  metric: ssim
+  min_value: null
+  require_no_sensor_regression: true
+  challenger_alias: challenger
+  champion_alias: champion
+  require_approval_tag: true
+nowcast:
+  cooling_k_per_15min: 6.0
+  max_bt_k: 250.0
+  deep_bt_k: 221.0
+  strong_cooling_k_per_15min: 10.0
+  min_pixels: 6
+  max_cloud_speed_mps: 30.0
+  frames: 6
+  size: 512
+  watch_regions: [central-india, bay-of-bengal, arabian-sea, himalaya, northeast-india, peninsula, sri-lanka]
+monitor:
+  drift_test: ks
+  drift_p_threshold: 0.01
+  psi_threshold: 0.2
+  reference_window: train
+  ks_sample_size: 20000
+  histogram_bins: 64
+  shadow_sensors:
+  - goes19
+  - himawari9
+retrain:
+  trigger_on:
+  - drift
+  - ssim_floor_breach
+  - new_data
+  min_new_frames: 3
+  cooldown_days: 0
+  register_as: challenger

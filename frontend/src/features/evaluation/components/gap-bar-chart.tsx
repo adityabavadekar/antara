@@ -1,3 +1,9 @@
+"use client";
+
+import { useState } from "react";
+
+import { ChartTooltip } from "@/components/chart-tooltip";
+
 export type GapBar = { gap: number; model: number | null; blend: number | null };
 
 const W = 300;
@@ -14,6 +20,7 @@ export function GapBarChart({
   bars: GapBar[];
   max: number;
 }) {
+  const [active, setActive] = useState<number | null>(null);
   const iw = W - M.left - M.right;
   const ih = H - M.top - M.bottom;
   const band = iw / Math.max(1, bars.length);
@@ -28,7 +35,8 @@ export function GapBarChart({
   return (
     <figure className="min-w-0">
       <figcaption className="text-xs text-ink">{label}</figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} L1 error in kelvin by gap. ${summary}`} className="mt-1 h-auto w-full">
+      <div className="relative mt-1" onPointerLeave={() => setActive(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} L1 error in kelvin by gap. ${summary}`} className="h-auto w-full">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={M.left} x2={W - M.right} y1={y(t)} y2={y(t)} className="stroke-rule" strokeWidth={1} />
@@ -40,7 +48,8 @@ export function GapBarChart({
         {bars.map((b, i) => {
           const cx = M.left + band * i + band / 2;
           return (
-            <g key={b.gap}>
+            <g key={b.gap} onPointerEnter={() => setActive(i)} onPointerMove={() => setActive(i)}>
+              <rect x={cx - band / 2} y={M.top} width={band} height={ih} className={active === i ? "fill-muted" : "fill-transparent"} />
               <Bar x={cx - bw - 1} w={bw} v={b.model} y={y} base={M.top + ih} cls="fill-chart-1" label={`Model, ${b.gap} min gap: ${fmt(b.model)}`} />
               <Bar x={cx + 1} w={bw} v={b.blend} y={y} base={M.top + ih} cls="fill-chart-4" label={`Linear blend, ${b.gap} min gap: ${fmt(b.blend)}`} />
               <text x={cx} y={H - M.bottom + 14} textAnchor="middle" className="fill-ink-muted text-[12px]">
@@ -51,6 +60,27 @@ export function GapBarChart({
         })}
         <line x1={M.left} x2={W - M.right} y1={M.top + ih} y2={M.top + ih} className="stroke-ink-muted" strokeWidth={1} />
       </svg>
+      {active !== null && bars[active] ? (
+        <ChartTooltip
+          x={M.left + band * active + band / 2}
+          y={y(Math.max(bars[active].model ?? 0, bars[active].blend ?? 0))}
+          width={W}
+          height={H}
+          title={`${label}, ${bars[active].gap} min gap`}
+          rows={[
+            { label: "Model error", value: fmt(bars[active].model), swatch: "bg-chart-1" },
+            { label: "Blend error", value: fmt(bars[active].blend), swatch: "bg-chart-4" },
+            {
+              label: "Reduction",
+              value:
+                bars[active].model != null && bars[active].blend != null
+                  ? `${(bars[active].blend! - bars[active].model!).toFixed(2)} K`
+                  : "n/a",
+            },
+          ]}
+        />
+      ) : null}
+      </div>
     </figure>
   );
 }

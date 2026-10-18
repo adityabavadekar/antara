@@ -119,6 +119,10 @@ class Settings(BaseSettings):
     prometheus_url: str | None = None
     # Response cache (env ANTARA_REDIS_URL); unset means no caching, never an error.
     redis_url: str | None = None
+    # Login: set ANTARA_JWT_SECRET (>= 32 bytes) to require a token on every API route.
+    jwt_secret: str | None = None
+    auth_db: Path | None = None
+    runs_db: Path | None = None
 
 
 def public_url(value: str | None) -> str | None:

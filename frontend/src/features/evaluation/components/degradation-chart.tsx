@@ -1,3 +1,8 @@
+"use client";
+
+import { useState } from "react";
+
+import { ChartTooltip } from "@/components/chart-tooltip";
 import type { Cell } from "@/features/evaluation/analysis";
 
 const W = 300;
@@ -16,6 +21,7 @@ export function DegradationChart({
   cells: Cell[];
   domain: [number, number];
 }) {
+  const [active, setActive] = useState<number | null>(null);
   const pts = cells.filter((c) => c.sensor === sensor).sort((a, b) => a.gap - b.gap);
   const gaps = pts.map((p) => p.gap);
   const [y0, y1] = domain;
@@ -50,7 +56,8 @@ export function DegradationChart({
   return (
     <figure className="min-w-0">
       <figcaption className="text-xs text-ink">{label}</figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} SSIM by gap duration. ${summary}`} className="mt-1 h-auto w-full">
+      <div className="relative mt-1" onPointerLeave={() => setActive(null)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`${label} SSIM by gap duration. ${summary}`} className="h-auto w-full">
         {ticks.map((t) => (
           <g key={t}>
             <line x1={M.left} x2={W - M.right} y1={y(t)} y2={y(t)} className="stroke-rule" strokeWidth={1} />
@@ -90,16 +97,47 @@ export function DegradationChart({
             blend
           </text>
         ) : null}
+        {active !== null ? (
+          <line x1={x(active)} x2={x(active)} y1={M.top} y2={M.top + ih} className="stroke-ink-muted" strokeDasharray="2 3" />
+        ) : null}
+        {pts.map((p, i) => {
+          const half = gaps.length < 2 ? iw / 2 : iw / (gaps.length - 1) / 2;
+          return (
+            <rect
+              key={`hit-${p.gap}`}
+              x={Math.max(M.left - 10, x(p.gap) - half)}
+              y={M.top}
+              width={half * 2}
+              height={ih}
+              fill="transparent"
+              onPointerEnter={() => setActive(p.gap)}
+              onPointerMove={() => setActive(p.gap)}
+              data-i={i}
+            />
+          );
+        })}
       </svg>
+      {(() => {
+        const p = pts.find((q) => q.gap === active);
+        if (!p) return null;
+        const m = p.model.ssim;
+        const b = p.blend.ssim;
+        return (
+          <ChartTooltip
+            x={x(p.gap)}
+            y={y(Math.max(m ?? 0, b ?? 0))}
+            width={W}
+            height={H}
+            title={`${label}, ${p.gap} min gap`}
+            rows={[
+              { label: "Model SSIM", value: m != null ? m.toFixed(3) : "n/a", swatch: "bg-chart-1" },
+              { label: "Blend SSIM", value: b != null ? b.toFixed(3) : "n/a", swatch: "bg-chart-4" },
+              { label: "Gain", value: m != null && b != null ? `${m - b >= 0 ? "+" : ""}${(m - b).toFixed(3)}` : "n/a" },
+            ]}
+          />
+        );
+      })()}
+      </div>
     </figure>
   );
-}
-
-/** Shared y-domain over every model and blend SSIM, padded and rounded to 0.05. */
-export function ssimDomain(cells: Cell[]): [number, number] {
-  const v = cells.flatMap((c) => [c.model.ssim, c.blend.ssim]).filter((x): x is number => x != null);
-  if (!v.length) return [0, 1];
-  const lo = Math.max(0, Math.floor((Math.min(...v) - 0.02) * 20) / 20);
-  const hi = Math.min(1, Math.ceil((Math.max(...v) + 0.02) * 20) / 20);
-  return [lo, hi > lo ? hi : lo + 0.05];
 }

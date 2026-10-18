@@ -1,0 +1,62 @@
+groups:
+  - name: antara-api
+    rules:
+      - alert: ApiDown
+        expr: up{job="antara-api"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: Prometheus cannot scrape the API.
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="antara-api",handler!="/metrics",status=~"5.."}[5m]))
+            / sum(rate(http_requests_total{job="antara-api",handler!="/metrics"}[5m])) > 0.05
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: More than 5% of API requests fail with 5xx.
+
+      - alert: SlowRequests
+        expr: |
+          histogram_quantile(0.95, sum by (le)
+            (rate(http_request_duration_seconds_bucket{job="antara-api",handler!="/metrics"}[5m]))) > 2
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: p95 request latency above 2 s.
+
+      - alert: SlowInference
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(inference_latency_seconds_bucket[10m]))) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: p95 model latency above the 1 s CPU target.
+
+      - alert: InvalidPixelsInInputs
+        expr: sum by (sensor) (increase(invalid_bt_pixel_count_total[1h])) > 0
+        labels: {severity: info}
+        annotations:
+          summary: "Inputs from {{ $labels.sensor }} carry brightness temperatures outside 150-350 K."
+
+  - name: antara-operations
+    rules:
+      - alert: StormWarningActive
+        expr: antara_nowcast_active_warnings > 0
+        labels: {severity: info}
+        annotations:
+          summary: "{{ $value }} rapid-cooling warning cells over {{ $labels.region }} in the latest scan."
+
+      - alert: StaleScans
+        expr: time() - antara_latest_scan_timestamp_seconds > 3 * 3600
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Newest {{ $labels.sensor }} scan is over 3 h old; ingestion may have stopped."
+
+      - alert: ChallengerReady
+        expr: antara_promotion_gate_passed == 1
+        labels: {severity: info}
+        annotations:
+          summary: "Challenger v{{ $labels.challenger }} passes the promotion gate against v{{ $labels.champion }}; awaiting review."

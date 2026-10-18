@@ -179,6 +179,26 @@ def count_triplets(times: list[datetime], gap_min: int, tolerance_min: float) ->
     return sum(1 for t in times if present(t + half) and present(t + full))
 
 
+def _is_space_corrected(sensor: str) -> bool:
+    from antara.serving import routes_ops
+
+    return routes_ops._is_insat(sensor)
+
+
+def _scene_stats(sensor: str, rows: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    """Per-frame mean BT and cloud fraction; INSAT's 180 K space share is removed, as in drift."""
+    from antara.serving import routes_ops
+
+    if not routes_ops._is_insat(sensor):
+        return [(r["bt_mean"], r["cloud_fraction_240k"]) for r in rows]
+    f0 = routes_ops._offdisk_fraction(sensor, rows)
+    out = []
+    for r in rows:
+        mu, _, cf = routes_ops._space_corrected(r, f0)
+        out.append((mu, cf))
+    return out
+
+
 def sensor_coverage(sensor: str, series_points: int = 400) -> dict[str, Any]:
     cfg = sensor_config(sensor)
     frames = load_frames(sensor)
@@ -202,6 +222,7 @@ def sensor_coverage(sensor: str, series_points: int = 400) -> dict[str, Any]:
     times = [f.t for f in frames]
     n = len(frames)
     idx = np.unique(np.linspace(0, n - 1, min(n, series_points)).round().astype(int))
+    stats = _scene_stats(sensor, rows)
     return {
         **base,
         "available": True,
@@ -225,14 +246,15 @@ def sensor_coverage(sensor: str, series_points: int = 400) -> dict[str, Any]:
         "triplets_by_gap": {
             str(g): count_triplets(times, g, cfg.tolerance_min) for g in cfg.triplet_gaps()
         },
-        "bt_mean_k": _num(_nanmean([r["bt_mean"] for r in rows]), 2),
-        "cloud_fraction_240k": _num(_nanmean([r["cloud_fraction_240k"] for r in rows])),
+        "bt_mean_k": _num(_nanmean([m for m, _ in stats]), 2),
+        "cloud_fraction_240k": _num(_nanmean([c for _, c in stats])),
+        "space_corrected": stats is not None and _is_space_corrected(sensor),
         "nan_fraction": _num(_nanmean([r["nan_fraction"] for r in rows])),
         "series": [
             {
                 "t": iso(times[i]),
-                "bt_mean_k": _num(rows[i]["bt_mean"], 2),
-                "cloud_fraction_240k": _num(rows[i]["cloud_fraction_240k"]),
+                "bt_mean_k": _num(stats[i][0], 2),
+                "cloud_fraction_240k": _num(stats[i][1]),
             }
             for i in idx
         ],

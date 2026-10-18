@@ -25,6 +25,7 @@ EXPECTED = {
     "evaluate",
     "retrain",
     "report",
+    "nowcast_alerts",
 }
 
 

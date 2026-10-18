@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from antara.config import get_settings, public_url
@@ -105,6 +106,10 @@ def _cached(key: tuple, fn: Callable[[], Any]) -> Any:
     return value
 
 
+def cached(name: str, fn: Callable[[], Any]) -> Any:
+    return _cached(_key(name), fn)
+
+
 def _short(exc: BaseException, limit: int = 200) -> str:
     text = f"{type(exc).__name__}: {exc}".splitlines()[0]
     return text[:limit]
@@ -195,9 +200,60 @@ def _is_baseline(run: Any) -> bool:
     )
 
 
+# Runs that score or describe data and models rather than train one.
+NON_TRAINING_GROUPS = {"eda", "evaluation", "explainability"}
+
+
 def _is_training_run(run: Any) -> bool:
     tags = run.data.tags
-    return tags.get("model") != BASELINE_MODEL_TAG and tags.get("group") != "eda"
+    return tags.get("model") != BASELINE_MODEL_TAG and tags.get("group") not in NON_TRAINING_GROUPS
+
+
+def explanation() -> dict[str, Any]:
+    """The newest `explainability` run's SHAP importance and LIME cases, from its artifact."""
+
+    def fetch() -> dict[str, Any]:
+        import json
+        import tempfile
+
+        client = _client()
+        runs = client.search_runs(
+            [_experiment_id(client)],
+            filter_string="attributes.status = 'FINISHED' and tags.group = 'explainability'",
+            max_results=50,
+            order_by=["attributes.start_time DESC"],
+        )
+        if not runs:
+            return {"available": False, "reason": "no explainability run yet: `antara explain`"}
+        # Prefer the run that explains the version being served.
+        s = get_settings()
+        served = None
+        try:
+            mv = client.get_model_version_by_alias(s.model_name, s.model_alias)
+            served = f"{s.model_name}:v{mv.version}"
+        except Exception:
+            pass
+        run = next(
+            (r for r in runs if served and r.data.tags.get("model_version") == served), runs[0]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = client.download_artifacts(run.info.run_id, "explain/attribution.json", tmp)
+            body = json.loads(Path(path).read_text())
+        return {
+            "available": True,
+            **body,
+            "run_id": run.info.run_id,
+            "run_name": run.info.run_name,
+            "model_version": run.data.tags.get("model_version"),
+            "split": run.data.tags.get("split"),
+            "logged_at": iso_ms(run.info.end_time),
+            "mlflow_run_url": run_url(run.info.experiment_id, run.info.run_id),
+        }
+
+    try:
+        return _cached(_key("explanation"), fetch)
+    except RegistryUnavailableError as exc:
+        return {"available": False, "reason": str(exc)}
 
 
 def evaluation_runs() -> dict[str, Any]:

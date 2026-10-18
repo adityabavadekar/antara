@@ -98,3 +98,27 @@ def test_compact_drops_rows_for_missing_frames(tmp_path: Path) -> None:
     kept, removed = compact_index(p, frames_dir=frames)
     assert (kept, removed) == (1, 1)
     assert set(read_index(p)) == {"kept.npz"}
+
+
+def test_append_to_a_published_index_keeps_every_row(tmp_path: Path) -> None:
+    from antara.data.ingest import append_index
+
+    index = tmp_path / "index.csv"
+    published = ["sensor", "timestamp", "path", "shape", "reversible", "granule"]
+    with index.open("w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=published)
+        w.writeheader()
+        w.writerow(
+            dict(
+                zip(
+                    published,
+                    ["goes19", "2026-09-08T10:00:00+00:00", "a.h5", "4x4", "True", "g"],
+                    strict=True,
+                )
+            )
+        )
+    append_index(meta("b.h5", datetime(2026, 10, 1, 10), tmp_path / "b.h5"), index)
+    rows = read_index(index)
+    assert set(rows) == {"a.h5", "b.h5"}
+    assert rows["a.h5"]["granule"] == "g" and rows["b.h5"]["stored_dtype"] == "float16"
+    assert compact_index(index) == (2, 0)

@@ -64,3 +64,6 @@ airflow.cfg
 chronotir-reference/
 chronotir-backend/
 backups/
+
+.vercel
+mlflow.db

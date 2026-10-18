@@ -4,6 +4,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Columns2,
+  Download,
+  Focus,
+  MapIcon,
   Flame,
   Film,
   Grid2x2Check,
@@ -30,6 +33,7 @@ import {
   type ColormapName,
 } from "@/components/thermal/colormap";
 import { FrameKind } from "@/components/thermal/frame-kind";
+import { BordersLayer, countryAt, flag, type Places } from "@/components/thermal/places";
 import {
   ProbeSurface,
   TirCanvas,
@@ -43,16 +47,26 @@ import {
   type ZoomView,
 } from "@/components/thermal/tir-canvas";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Slider } from "@/components/ui/slider";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useConfig, useSensorLabel } from "@/components/config-provider";
 import { classifyTemperature, type SensorLabeler } from "@/lib/config";
 import { fmtTime } from "@/lib/format";
+import type { ThermalImage } from "@/lib/api";
 import type { InterpolateResult } from "@/lib/api-workspace";
+import { fmtLatLon, latLon, type LatLon } from "@/lib/geo";
 import { cn } from "@/lib/utils";
 
-export type ViewMode = "side" | "swipe" | "diff" | "ssim" | "motion";
-export const VIEW_MODES: ViewMode[] = ["side", "swipe", "diff", "ssim", "motion"];
+export type ViewMode = "focus" | "side" | "swipe" | "diff" | "ssim" | "motion";
+export const VIEW_MODES: ViewMode[] = ["focus", "side", "swipe", "diff", "ssim", "motion"];
 
 type Frame = {
   key: "t0" | "pred" | "truth" | "t2";
@@ -81,6 +95,7 @@ export function CompareViewport({
   onModeChange,
   colormap,
   onColormapChange,
+  onExportNc,
 }: {
   result: InterpolateResult;
   busy: boolean;
@@ -91,8 +106,13 @@ export function CompareViewport({
   onModeChange: (m: ViewMode) => void;
   colormap: ColormapName;
   onColormapChange: (c: ColormapName) => void;
+  /** Exact-BT NetCDF of the whole triplet; absent for uploads. */
+  onExportNc?: () => void;
 }) {
   const [probe, setProbe] = useState<ProbePoint | null>(null);
+  const [focusKey, setFocusKey] = useState<FocusKey>("pred");
+  const [borders, setBorders] = useState(true);
+  const places = result.provenance?.geo?.places ?? null;
   const [swipe, setSwipe] = useState(50);
   const [view, setView] = useState<ZoomView>(ZOOM_IDENTITY);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -139,7 +159,15 @@ export function CompareViewport({
   const cmap = hasArrays ? colormap : "thermal";
   const needsTruth = mode === "swipe" || mode === "diff" || mode === "ssim";
   const effectiveMode: ViewMode =
-    (needsTruth && !hasTruth) || (mode === "ssim" && !ssimLayer) ? "side" : mode;
+    (needsTruth && !hasTruth) || (mode === "ssim" && !ssimLayer) ? "focus" : mode;
+  const focusFrames = focusOptions(frames, errorLayer);
+  const focused = focusFrames.find((f) => f.key === focusKey) ?? focusFrames.find((f) => f.key === "pred")!;
+  const geoAt = (x: number, y: number): LatLon | null => {
+    const g = result.provenance?.geo;
+    if (!g) return null;
+    const scale = result.crop.size / grid.width;
+    return latLon(g.projection, result.crop.row + (y + 0.5) * scale, result.crop.col + (x + 0.5) * scale);
+  };
 
   const truthReason = "No observed T1";
   const ssimReason = !hasTruth
@@ -161,47 +189,49 @@ export function CompareViewport({
     <div
       ref={rootRef}
       className={cn(
-        "bg-surface",
-        fullscreen && "h-full overflow-auto",
+        "flex flex-col bg-surface lg:min-h-0 lg:flex-1",
+        fullscreen && "h-full",
         busy && "opacity-60 motion-safe:transition-opacity",
       )}
     >
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-rule p-3">
-        <Tabs value={effectiveMode} onValueChange={(v) => onModeChange(v as ViewMode)}>
-          <TabsList aria-label="Comparison mode" className="h-auto flex-wrap">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-rule px-3 py-2">
+        <Tabs value={effectiveMode} onValueChange={(v) => onModeChange(v as ViewMode)} className="min-w-0">
+          <TabsList aria-label="Comparison mode" className="h-auto max-w-full overflow-x-auto">
+            <TabsTrigger value="focus">
+              <Focus aria-hidden /> Focus
+            </TabsTrigger>
             <TabsTrigger value="side">
-              <Columns2 aria-hidden /> Side by side
+              <Columns2 aria-hidden /> Grid
             </TabsTrigger>
             <TabsTrigger value="swipe" disabled={!hasTruth} title={hasTruth ? undefined : truthReason}>
               <SplitSquareHorizontal aria-hidden /> Swipe
             </TabsTrigger>
             <TabsTrigger value="diff" disabled={!hasTruth} title={hasTruth ? undefined : truthReason}>
-              <Flame aria-hidden /> Error map
+              <Flame aria-hidden /> Error
             </TabsTrigger>
             <TabsTrigger value="ssim" disabled={!ssimLayer} title={ssimLayer ? undefined : ssimReason}>
-              <Grid2x2Check aria-hidden /> SSIM map
+              <Grid2x2Check aria-hidden /> SSIM
             </TabsTrigger>
             <TabsTrigger value="motion">
               <Film aria-hidden /> Motion
             </TabsTrigger>
           </TabsList>
         </Tabs>
-        <LabeledSelect
-          id="cv-colormap"
-          label="Colormap"
+        <div role="toolbar" aria-label="Zoom and view" className="flex basis-full flex-wrap items-center gap-1.5">
+        <select
+          aria-label="Colormap"
+          title={hasArrays ? "Colormap" : "Needs pixel arrays"}
           value={cmap}
-          onValueChange={(v) => onColormapChange(v as ColormapName)}
-          options={COLORMAPS}
           disabled={!hasArrays}
-          className="w-48"
-        />
-      </div>
-
-      <div
-        role="toolbar"
-        aria-label="Zoom and view"
-        className="flex flex-wrap items-center gap-2 border-b border-rule px-3 py-2"
-      >
+          onChange={(e) => onColormapChange(e.target.value as ColormapName)}
+          className="h-8 rounded-md border bg-background px-2 text-xs"
+        >
+          {COLORMAPS.map((c) => (
+            <option key={c.value} value={c.value}>
+              {c.label}
+            </option>
+          ))}
+        </select>
         <Button
           type="button"
           variant="outline"
@@ -213,7 +243,7 @@ export function CompareViewport({
         >
           <ZoomOut aria-hidden />
         </Button>
-        <output aria-live="polite" className="w-14 text-center text-xs text-ink tabular" aria-label="Zoom level">
+        <output aria-live="polite" className="w-11 text-center text-xs text-ink tabular" aria-label="Zoom level">
           {zoomPct}%
         </output>
         <Button
@@ -235,7 +265,8 @@ export function CompareViewport({
           title="Show the whole crop"
           onClick={() => setView(ZOOM_IDENTITY)}
         >
-          <RotateCcw aria-hidden /> Reset view
+          <RotateCcw aria-hidden />
+          <span className="sr-only">Reset view</span>
         </Button>
         <Button
           type="button"
@@ -243,17 +274,31 @@ export function CompareViewport({
           size="sm"
           aria-pressed={fullscreen}
           disabled={!canFullscreen}
-          title={canFullscreen ? undefined : "This browser or frame does not allow fullscreen"}
+          title={canFullscreen ? (fullscreen ? "Exit fullscreen" : "Fullscreen") : "This browser or frame does not allow fullscreen"}
           onClick={() => void toggleFullscreen()}
         >
           {fullscreen ? <Minimize aria-hidden /> : <Maximize aria-hidden />}
-          {fullscreen ? "Exit fullscreen" : "Fullscreen"}
+          <span className="sr-only">{fullscreen ? "Exit fullscreen" : "Fullscreen"}</span>
         </Button>
-        <p className="ml-auto text-xs text-ink-muted">
-          Wheel or <kbd className="font-mono">+</kbd>/<kbd className="font-mono">−</kbd>: zoom · drag: pan ·{" "}
-          <kbd className="font-mono">0</kbd>: reset
-          {onPick ? " · click: re-centre" : pickHint ? ` · ${pickHint}` : ""}
-        </p>
+        <Button
+          type="button"
+          variant={borders && places ? "secondary" : "outline"}
+          size="icon-sm"
+          aria-pressed={borders}
+          disabled={!places}
+          title={places ? (borders ? "Hide borders" : "Show borders") : "No coordinates for this input"}
+          onClick={() => setBorders((b) => !b)}
+        >
+          <MapIcon aria-hidden />
+          <span className="sr-only">Borders</span>
+        </Button>
+        <DownloadMenu
+          frames={focusFrames}
+          current={effectiveMode === "focus" ? focused.key : "pred"}
+          result={result}
+          onExportNc={onExportNc}
+        />
+        </div>
       </div>
 
       {!hasTruth ? (
@@ -271,7 +316,22 @@ export function CompareViewport({
         </p>
       ) : null}
 
-      <div className="p-3">
+      <div className={cn("p-3 lg:min-h-0 lg:flex-1", effectiveMode === "focus" ? "flex flex-col" : "overflow-y-auto")}>
+        {effectiveMode === "focus" ? (
+          <FocusView
+            frames={focusFrames}
+            current={focused}
+            onSelect={setFocusKey}
+            colormap={cmap}
+            surface={surface}
+            fullscreen={fullscreen}
+            geoAt={geoAt}
+            places={borders ? places : null}
+            hoverPlaces={places}
+            cropSize={result.crop.size}
+          />
+        ) : null}
+
         {effectiveMode === "side" ? (
           <ul className={cn("grid grid-cols-2 gap-3 sm:grid-cols-3", fullscreen && "xl:grid-cols-5")}>
             {frames.map((f) => (
@@ -352,9 +412,11 @@ export function CompareViewport({
         ) : null}
       </div>
 
-      <ProbeReadout probe={probe} frames={frames} result={result} hasArrays={hasArrays} />
+      {effectiveMode !== "focus" ? (
+        <ProbeReadout probe={probe} frames={frames} result={result} hasArrays={hasArrays} geoAt={geoAt} />
+      ) : null}
 
-      <div className="grid gap-4 border-t border-rule p-4 sm:grid-cols-2">
+      <div className="grid shrink-0 gap-4 border-t border-rule px-4 py-2 sm:grid-cols-2">
         <ColormapLegend kind="bt" colormap={cmap} vmin={result.images.t0.vmin_k} vmax={result.images.t0.vmax_k} />
         {effectiveMode === "ssim" ? (
           <ColormapLegend kind="ssim" />
@@ -536,11 +598,13 @@ function ProbeReadout({
   frames,
   result,
   hasArrays,
+  geoAt,
 }: {
   probe: ProbePoint | null;
   frames: Frame[];
   result: InterpolateResult;
   hasArrays: boolean;
+  geoAt: (x: number, y: number) => LatLon | null;
 }) {
   const cfg = useConfig();
   const pred = frames.find((f) => f.key === "pred")!;
@@ -564,6 +628,7 @@ function ProbeReadout({
       <>
         <p className="font-mono text-xs text-ink-muted">
           pixel ({probe.x}, {probe.y}) · full-frame row {row}, col {col}
+          {result.provenance?.geo ? ` · ${fmtLatLon(geoAt(probe.x, probe.y), 3)}` : ""}
         </p>
         {hasArrays ? (
           <div className="mt-2 overflow-x-auto">
@@ -652,4 +717,193 @@ function buildFrames(r: InterpolateResult, sensorLabel: SensorLabeler): Frame[] 
     make("truth", "T1 observed", r.t1, "native", decode(arr?.t1_truth), r.images.t1_truth, `Observed midpoint at ${fmtTime(r.t1)}, ${where}`),
     make("t2", "T2 observed", r.t2, "native", decode(arr?.t2), r.images.t2, `Observed frame T2 at ${fmtTime(r.t2)}, ${where}`),
   ];
+}
+
+type FocusKey = Frame["key"] | "error";
+type FocusFrame = { key: FocusKey; short: string; label: string; time: string | null; layer: TirLayer | null; codes: BtCodes | null; alt: string; kind: Frame["kind"]; png: ThermalImage | null };
+
+function focusOptions(frames: Frame[], errorLayer: TirLayer | null): FocusFrame[] {
+  const short: Record<Frame["key"], string> = { t0: "T0", pred: "T̂1", truth: "T1", t2: "T2" };
+  const order: Frame["key"][] = ["t0", "pred", "truth", "t2"];
+  const out: FocusFrame[] = order
+    .map((k) => frames.find((f) => f.key === k)!)
+    .filter((f) => f.layer)
+    .map((f) => ({ key: f.key, short: short[f.key], label: f.label, time: f.time, layer: f.layer, codes: f.codes, alt: f.alt, kind: f.kind, png: f.layer?.kind === "png" ? f.layer.image : null }));
+  if (errorLayer) {
+    out.push({ key: "error", short: "|T̂1−T1|", label: "Absolute error", time: null, layer: errorLayer, codes: null, alt: "Absolute error of the model against the observed midpoint", kind: "interpolated", png: errorLayer.kind === "png" ? errorLayer.image : null });
+  }
+  return out;
+}
+
+/** One large frame, the main object on screen; 1-5 or the buttons switch frames. */
+function FocusView({
+  frames,
+  current,
+  onSelect,
+  colormap,
+  surface,
+  fullscreen,
+  geoAt,
+  places,
+  hoverPlaces,
+  cropSize,
+}: {
+  frames: FocusFrame[];
+  current: FocusFrame;
+  onSelect: (k: FocusKey) => void;
+  colormap: ColormapName;
+  surface: SurfaceProps;
+  fullscreen: boolean;
+  geoAt: (x: number, y: number) => LatLon | null;
+  places: Places | null;
+  hoverPlaces: Places | null;
+  cropSize: number;
+}) {
+  const cfg = useConfig();
+  const p = surface.probe;
+  const k = p && current.codes ? kelvinAt(current.codes, p.x, p.y) : NaN;
+  const ll = p ? geoAt(p.x, p.y) : null;
+  const country = p ? countryAt(hoverPlaces, p.x, p.y, surface.width, surface.height) : null;
+  const v = surface.view;
+  const left = p ? (v.ox + ((p.x + 0.5) / surface.width) * v.s) * 100 : 0;
+  const top = p ? (v.oy + ((p.y + 0.5) / surface.height) * v.s) * 100 : 0;
+  return (
+    <div
+      className="flex flex-col gap-2 lg:min-h-0 lg:flex-1"
+      onKeyDown={(e) => {
+        const i = Number(e.key) - 1;
+        if (i >= 0 && i < frames.length) onSelect(frames[i].key);
+      }}
+    >
+      <figure className="flex flex-col lg:min-h-0 lg:flex-1">
+        <div className={cn("lg:min-h-0 lg:flex-1 lg:[container-type:size]", fullscreen && "min-h-0 flex-1 [container-type:size]")}>
+        <div className={cn("mx-auto w-full max-w-[min(56vh,100%)] lg:w-[min(100cqw,100cqh)] lg:max-w-none", fullscreen && "w-[min(100cqw,100cqh)] max-w-none")}>
+        <ProbeSurface
+          {...surface}
+          label={`${current.label}${current.time ? ` at ${fmtTime(current.time)}` : ""}`}
+          className={cn("border-2", current.key === "pred" ? "border-dashed border-chart-2" : "border-primary/60")}
+          overlay={
+            <>
+              {current.key !== "error" ? (
+                <FrameKind kind={current.kind} className="pointer-events-none absolute top-2 left-2" />
+              ) : null}
+              {p && p.via === "pointer" && left >= 0 && left <= 100 && top >= 0 && top <= 100 ? (
+                <div
+                  aria-hidden
+                  className="pointer-events-none absolute z-10 rounded-md border bg-popover/95 px-2 py-1 text-xs shadow-md"
+                  style={{
+                    left: `${left}%`,
+                    top: `${top}%`,
+                    transform: `translate(${left > 60 ? "calc(-100% - 12px)" : "12px"}, ${top > 70 ? "calc(-100% - 12px)" : "12px"})`,
+                  }}
+                >
+                  {Number.isFinite(k) ? (
+                    <span className="block font-semibold tabular">
+                      {k.toFixed(1)} K · {kelvinToCelsius(k).toFixed(1)} °C
+                    </span>
+                  ) : null}
+                  {Number.isFinite(k) ? <span className="block text-muted-foreground">{classifyTemperature(cfg, k)}</span> : null}
+                  <span className="block font-mono">{fmtLatLon(ll, 3)}</span>
+                  {hoverPlaces ? (
+                    <span className="block">{country ? `${flag(country.iso2)} ${country.name}` : "Water"}</span>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          }
+        >
+          <div className="relative">
+            <TirCanvas layer={current.layer!} colormap={current.key === "error" ? "thermal" : colormap} alt={current.alt} />
+            {places ? <BordersLayer places={places} size={cropSize} /> : null}
+          </div>
+        </ProbeSurface>
+        </div>
+        </div>
+        <figcaption className="mt-1.5 shrink-0 text-center text-sm">
+          <span className="font-medium">{current.label}</span>
+          {current.time ? <span className="ml-2 font-mono text-xs text-ink-muted">{fmtTime(current.time)}</span> : null}
+        </figcaption>
+      </figure>
+      <div role="group" aria-label="Frame shown" className="flex shrink-0 flex-wrap justify-center gap-1.5">
+        {frames.map((f, i) => (
+          <Button
+            key={f.key}
+            type="button"
+            size="sm"
+            variant={f.key === current.key ? "default" : "outline"}
+            aria-pressed={f.key === current.key}
+            title={`${f.label} (key ${i + 1})`}
+            onClick={() => onSelect(f.key)}
+          >
+            {f.short}
+            <kbd className="ml-1 text-[10px] opacity-60">{i + 1}</kbd>
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function saveHref(href: string, name: string) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  a.click();
+}
+
+function csvOf(codes: BtCodes): string {
+  const rows: string[] = [];
+  for (let y = 0; y < codes.height; y++) {
+    const row: string[] = [];
+    for (let x = 0; x < codes.width; x++) {
+      const k = kelvinAt(codes, x, y);
+      row.push(Number.isFinite(k) ? k.toFixed(2) : "");
+    }
+    rows.push(row.join(","));
+  }
+  return rows.join("\n");
+}
+
+function DownloadMenu({
+  frames,
+  current,
+  result,
+  onExportNc,
+}: {
+  frames: FocusFrame[];
+  current: FocusKey;
+  result: InterpolateResult;
+  onExportNc?: () => void;
+}) {
+  const f = frames.find((x) => x.key === current) ?? frames[0];
+  const stamp = (f.time ?? result.t1 ?? "frame").replace(/[:]/g, "").replace(/\..*$/, "");
+  const base = `antara_${result.sensor ?? "upload"}_${f.short.replace(/[^A-Za-z0-9]/g, "") || "frame"}_${stamp}`;
+  const png = f.png ?? (f.key === "t0" ? result.images.t0 : f.key === "t2" ? result.images.t2 : f.key === "truth" ? result.images.t1_truth : f.key === "pred" ? result.images.t1_pred : result.images.abs_error);
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" size="sm">
+          <Download aria-hidden /> Download
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-64">
+        <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{f.label}</DropdownMenuLabel>
+        <DropdownMenuItem disabled={!png} onSelect={() => png && saveHref(`data:image/png;base64,${png.png_b64}`, `${base}.png`)}>
+          Image (PNG, thermal palette)
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!f.codes}
+          onSelect={() =>
+            f.codes && saveHref(URL.createObjectURL(new Blob([csvOf(f.codes)], { type: "text/csv" })), `${base}_kelvin.csv`)
+          }
+        >
+          Brightness temperature (CSV, K, 8-bit)
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem disabled={!onExportNc} onSelect={() => onExportNc?.()}>
+          All frames, exact BT (NetCDF)
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }

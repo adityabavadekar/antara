@@ -1,12 +1,12 @@
-import { PageHeader } from "@/components/layout/page-header";
 import { EmptyState, Panel, ProbeNotice } from "@/components/layout/panel";
+import { Findings } from "@/components/findings";
 import { SensorFilteredPanels } from "@/components/layout/sensor-filter";
 import { BtReference } from "@/features/corpus/components/bt-reference";
 import { CoverageTable } from "@/features/corpus/components/coverage-table";
 import { SensorCoveragePanel } from "@/features/corpus/components/sensor-coverage";
 import { TripletSplits } from "@/features/corpus/components/triplet-splits";
 import { ValidationTable } from "@/features/corpus/components/validation-table";
-import { probe, type CorpusCoverage, type ModelInfo, type MonitoringStatus } from "@/lib/api";
+import { probe, type CorpusCoverage, type Insights, type ModelInfo, type MonitoringStatus } from "@/lib/api";
 import { tripletSplitCounts } from "@/lib/model";
 import { listParam, type SearchParams } from "@/lib/url-state";
 
@@ -14,10 +14,11 @@ export const dynamic = "force-dynamic";
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const sp = await searchParams;
-  const [coverage, monitoring, info] = await Promise.all([
+  const [coverage, monitoring, info, insights] = await Promise.all([
     probe<CorpusCoverage>("/v1/corpus/coverage"),
     probe<MonitoringStatus>("/v1/monitoring/status"),
     probe<ModelInfo>("/v1/model/info"),
+    probe<Insights>("/v1/insights"),
   ]);
 
   const cov = coverage.state === "ok" && coverage.data.available !== false ? coverage.data : null;
@@ -28,8 +29,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
 
   return (
     <>
-      <PageHeader title="Corpus" description="Inventory, coverage, validation and triplet yield" />
       <div className="space-y-4 p-4 sm:p-6">
+        <Findings items={insights.state === "ok" ? insights.data.corpus : null} />
         <Panel title="Inventory" id="corpus-inventory">
           <ProbeNotice result={coverage} endpoint="GET /v1/corpus/coverage" label="Corpus coverage" contract="v1" />
           {cov ? (

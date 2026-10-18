@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 import zlib
+from collections import OrderedDict
 from collections.abc import Callable
 from typing import Any
 
@@ -25,6 +26,7 @@ SOCKET_TIMEOUT_S = 0.2
 RETRY_S = 30.0
 MAX_VALUE_BYTES = 8 * 1024 * 1024
 ZLIB_LEVEL = 3
+LOCAL_MAX_BYTES = 64 * 1024 * 1024
 
 CACHE_REQUESTS = Counter(
     "antara_cache_requests_total",
@@ -50,6 +52,40 @@ class _State:
 _state = _State()
 
 
+class _Local:
+    """Small in-process stand-in for when Redis is unset or down, so repeats stay fast."""
+
+    def __init__(self, max_bytes: int = LOCAL_MAX_BYTES) -> None:
+        self.lock = threading.Lock()
+        self.items: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+        self.max_bytes = max_bytes
+
+    def get(self, key: str) -> bytes | None:
+        with self.lock:
+            hit = self.items.get(key)
+            if hit is None or hit[0] < time.monotonic():
+                self.items.pop(key, None)
+                return None
+            self.items.move_to_end(key)
+            return hit[1]
+
+    def put(self, key: str, body: bytes, ttl_s: float) -> None:
+        if len(body) > self.max_bytes // 4:
+            return
+        with self.lock:
+            self.items[key] = (time.monotonic() + ttl_s, body)
+            self.items.move_to_end(key)
+            while sum(len(b) for _, b in self.items.values()) > self.max_bytes:
+                self.items.popitem(last=False)
+
+    def clear(self) -> None:
+        with self.lock:
+            self.items.clear()
+
+
+_local = _Local()
+
+
 def _warn_once(what: str, message: str) -> None:
     if what not in _state.warned:
         _state.warned.add(what)
@@ -73,6 +109,7 @@ def reset() -> None:
         _state.url = None
         _state.next_retry = 0.0
         _state.warned.clear()
+    _local.clear()
 
 
 def _client() -> Any:
@@ -193,13 +230,18 @@ def set_json(kind: str, key: str, value: Any, ttl_s: float) -> bool:
 def cached_body(
     kind: str, params: dict[str, Any], ttl_s: float, compute: Callable[[], bytes]
 ) -> tuple[bytes, str, str]:
-    """(body, key, status); status is hit, miss, skip (no Redis) or off (`ttl_s <= 0`)."""
+    """(body, key, status); status is hit, miss, local or skip (no Redis) or off (`ttl_s <= 0`)."""
     key = make_key(kind, params)
     if ttl_s <= 0:
         return compute(), key, "off"
     if _client() is None:
         CACHE_REQUESTS.labels(kind, "skip").inc()
-        return compute(), key, "skip"
+        body = _local.get(key)
+        if body is not None:
+            return body, key, "local"
+        body = compute()
+        _local.put(key, body, ttl_s)
+        return body, key, "skip"
     body = get_bytes(kind, key)
     if body is not None:
         return body, key, "hit"

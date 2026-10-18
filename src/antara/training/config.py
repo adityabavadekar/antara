@@ -22,7 +22,7 @@ class TrainConfig:
     # Train on a subset while still evaluating every sensor, e.g. to measure transfer to INSAT.
     train_sensors: tuple[str, ...] | None = None
 
-    split_ratios: tuple[float, float, float] = (0.70, 0.15, 0.15)
+    split_ratios: tuple[float, float, float] = (0.70, 0.10, 0.20)
     seed: int = 42
     epochs: int = 30
     steps_per_epoch: int = 300
@@ -36,6 +36,8 @@ class TrainConfig:
     early_stop_patience: int = 8
     num_workers: int = 3
 
+    arch: str = "gap_unet"
+    arch_opts: dict[str, Any] = field(default_factory=dict)
     width: int = 32
     residual_scale: float = 0.25
     loss_weights: dict[str, float] = field(
@@ -56,7 +58,7 @@ class TrainConfig:
     image_every: int = 5
     checkpoint_every: int = 10
 
-    cache_dir: Path = Path("/tmp/antara_cache")
+    cache_dir: Path = Path("outputs/cache")
     output_dir: Path = Path("outputs/runs")
     experiment: str = "antara"
     group: str = "adhoc"
@@ -111,10 +113,11 @@ class TrainConfig:
 
 
 def load_train_config(run_name: str, params: dict[str, Any] | None = None) -> TrainConfig:
-    """Build a config from `params.yaml` (`data`, `split`, `triplets`, `train`, `model.gap_unet`)."""
+    """Build a config from `params.yaml` (`data`, `split`, `triplets`, `train`, `model.<train.arch>`)."""
     params = params or get_params()
     train = params["train"]
-    model = params["model"]["gap_unet"]
+    arch = str(train["arch"])
+    model = params["model"][arch]
     ratios = params["split"]["ratios"]
     settings = get_settings()
     return TrainConfig(
@@ -134,10 +137,13 @@ def load_train_config(run_name: str, params: dict[str, Any] | None = None) -> Tr
         grad_clip_norm=float(train["grad_clip_norm"]),
         amp=bool(train["amp"]),
         early_stop_patience=int(train["early_stop_patience"]),
+        arch=arch,
+        arch_opts={k: v for k, v in model.items() if k not in ("width", "residual_scale")},
         width=int(model["width"]),
         residual_scale=float(model["residual_scale"]),
         loss_weights={k: float(v) for k, v in train["loss"].items()},
         cloud_threshold_k=float(params["evaluate"]["cloud_dice_thresholds_k"][0]),
         output_dir=settings.outputs_root / "runs",
+        cache_dir=settings.outputs_root / "cache",
         experiment=settings.mlflow_experiment,
     )

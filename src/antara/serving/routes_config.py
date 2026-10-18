@@ -13,7 +13,12 @@ from fastapi.responses import Response
 from antara.config import BT_PHYSICAL_MAX_K, BT_PHYSICAL_MIN_K, get_params, get_settings
 from antara.serving import cache, corpus
 from antara.serving.render import CONTROL_POINTS
-from antara.serving.routes_corpus import DEFAULT_TIMELINE_CROP, MAX_CROP, MIN_CROP
+from antara.serving.routes_corpus import (
+    DEFAULT_TIMELINE_CROP,
+    MAX_CROP,
+    MAX_TIMELINE_COUNT,
+    MIN_CROP,
+)
 from antara.serving.routes_upload import DEFAULT_UPLOAD_GAP_MIN
 from antara.serving.uploads import FORMATS, MAX_UPLOAD_BYTES
 
@@ -52,11 +57,46 @@ def _pair(v: Any) -> list[float]:
     return [float(lo), float(hi)]
 
 
+def _visible_regions(
+    sensor: str, regions: list[dict[str, Any]], geos: dict[str, Any] | None
+) -> list[dict[str, Any]]:
+    """Regions inside the sensor's disk with margin; viewing angles near the limb are unusable."""
+    if not geos:
+        return []
+    from antara.serving import geo
+
+    n = int(geos["native_px"])
+    p = geo.projection(geos, (n, n))
+    out = []
+    for r in regions:
+        px = geo.pixel(p, float(r["lat"]), float(r["lon"]))
+        if px is not None and min(px[0], px[1], n - px[0], n - px[1]) > n * 0.12:
+            out.append(
+                {
+                    "id": str(r["id"]),
+                    "label": str(r["label"]),
+                    "lat": float(r["lat"]),
+                    "lon": float(r["lon"]),
+                }
+            )
+    return out
+
+
+def visible_regions(sensor: str) -> list[dict[str, Any]]:
+    params = get_params()
+    geos = (params.get("data", {}).get("geos") or {}).get(sensor)
+    return _visible_regions(sensor, (params.get("display") or {}).get("regions") or [], geos)
+
+
 def _static(params: dict[str, Any]) -> dict[str, Any]:
     data = params.get("data", {})
     display = params.get("display", {})
     labels = data.get("sensor_labels") or {}
     bands = data.get("bands") or {}
+    geos = data.get("geos") or {}
+    regions = display.get("default_region") or {}
+    dataset_url = data.get("dataset_url")
+    attribution = (params.get("publish") or {}).get("attribution") or {}
     sensors = []
     for s in data.get("sensors", []):
         cfg = corpus.sensor_config(s)
@@ -67,6 +107,11 @@ def _static(params: dict[str, Any]) -> dict[str, Any]:
                 "band": bands.get(s),
                 "cadence_min": corpus.minutes(cfg.cadence_min),
                 "gaps_min": cfg.triplet_gaps(),
+                "sub_lon_deg": (geos.get(s) or {}).get("sub_lon_deg"),
+                "default_region": regions.get(s),
+                "regions": _visible_regions(s, display.get("regions") or [], geos.get(s)),
+                "dataset_url": dataset_url.format(sensor=s) if dataset_url else None,
+                "attribution": attribution.get(s),
             }
         )
     cloud_k = float(params.get("evaluate", {}).get("cloud_dice_thresholds_k", [240.0])[0])
@@ -92,6 +137,7 @@ def _static(params: dict[str, Any]) -> dict[str, Any]:
             "sizes": [int(x) for x in display.get("crop_sizes", [])],
             "default": int(display["crop_default"]),
             "timeline_default": DEFAULT_TIMELINE_CROP,
+            "timeline_max_frames": MAX_TIMELINE_COUNT,
             "min": MIN_CROP,
             "max": MAX_CROP,
         },

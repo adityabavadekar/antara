@@ -7,6 +7,25 @@ export function fmtTime(iso: string | null | undefined): string {
   return `${d.toISOString().slice(0, 16).replace("T", " ")}Z`;
 }
 
+/** Indian Standard Time (UTC+05:30), time of day only. */
+export function fmtIst(iso: string | null | undefined): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${new Date(d.getTime() + 330 * 60000).toISOString().slice(11, 16)} IST`;
+}
+
+/** How long ago, coarsest sensible unit. Client only: depends on the clock. */
+export function fmtAge(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "-";
+  const min = Math.round((now - new Date(iso).getTime()) / 60000);
+  if (Number.isNaN(min)) return "-";
+  if (min < 1) return "just now";
+  if (min < 120) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.round(min / 60)} h ago`;
+  return `${Math.round(min / 1440)} days ago`;
+}
+
 /** Time of day only, for dense rails where the date is shown elsewhere. */
 export function fmtClock(iso: string): string {
   const d = new Date(iso);

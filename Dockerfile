@@ -9,7 +9,7 @@ ENV ANTARA_HOST=0.0.0.0
 
 COPY pyproject.toml uv.lock README.md ./
 
-RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev --extra serve
+RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev --no-cache --extra serve
 
 COPY src ./src
 COPY params.yaml ./

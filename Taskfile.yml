@@ -105,6 +105,10 @@ tasks:
     desc: stop airflow
     cmds: ['pkill -f "airflow (api-server|scheduler|dag-processor)"; exit 0']
 
+  deploy:
+    desc: "deploy the pushed branch to EC2 (args after --, e.g. task deploy -- --dry-run)"
+    cmds: ['deploy/deploy.sh {{.CLI_ARGS}}']
+
   fe-dev:
     desc: frontend dev server on :3000
     dir: frontend

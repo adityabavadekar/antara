@@ -1,0 +1,50 @@
+# Data and model pipeline. Frames live on Kaggle (versioned datasets); `antara sync` or a
+# Kaggle download fills data/. Training metrics go to MLflow; DVC tracks what produced them.
+stages:
+  validate:
+    foreach: [goes19, himawari9, insat3ds]  # params.yaml data.sensors
+    do:
+      cmd: antara validate ${item}
+      deps:
+        - data/frames/${item}/index.csv
+        - src/antara/data/validate.py
+
+  features:
+    cmd: antara features --cache-dir outputs/cache
+    deps:
+      - data/frames
+      - src/antara/data/features.py
+      - src/antara/training/data.py
+    params:
+      - calibrate
+      - split
+      - triplets
+    outs:
+      - outputs/cache:
+          cache: false
+          persist: true
+
+  train:
+    cmd: antara train --run-name dvc-train --cache-dir outputs/cache --no-resume
+    deps:
+      - outputs/cache
+      - src/antara/training
+    params:
+      - train
+      - model
+      - split
+      - triplets
+    outs:
+      - outputs/runs/dvc-train/champion.pt
+
+  evaluate:
+    cmd: >-
+      antara evaluate --checkpoint outputs/runs/dvc-train/champion.pt
+      --cache-dir outputs/cache --metrics-out outputs/metrics/test.json
+    deps:
+      - outputs/runs/dvc-train/champion.pt
+      - outputs/cache
+      - src/antara/evaluation/scoring.py
+    metrics:
+      - outputs/metrics/test.json:
+          cache: false

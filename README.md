@@ -137,8 +137,8 @@ task airflow-down
 their tests natively, and `task kaggle-run` does the ingest on Kaggle, so WSL is only needed to
 drive a scheduler.
 
-Seven DAGs. `ingest_daily` and `kaggle_ingest` work; the rest call CLI commands that are still
-stubs and fail loudly rather than pretend. See [`airflow/dags/README.md`](airflow/dags/README.md).
+Seven DAGs, each a thin wrapper over an `antara` CLI command. See
+[`airflow/dags/README.md`](airflow/dags/README.md). They start paused.
 
 ## API and frontend
 
@@ -154,6 +154,20 @@ NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
 ```
 
 `PORT=8123 task serve` if 8000 is taken.
+
+### Sign-in
+
+With `ANTARA_JWT_SECRET` set, every API route except `/health` and `/v1/config` needs a token, and
+the frontend redirects to `/login`. There is no sign-up; accounts are managed from the CLI (inside
+the API container in production: `docker exec -it antara-api antara user add <email>`).
+
+```bash
+antara user add analyst@example.org     # prompts for a password, 12+ characters
+antara user passwd | disable | enable | revoke <email>
+antara user list
+```
+
+Tokens are HS256 JWTs valid for 8 hours. `revoke`, `passwd` and `disable` end existing sessions.
 
 ## Documents
 
@@ -175,14 +189,18 @@ NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
 | `N GB free, below the … floor` | free disk, or lower `ingest.min_free_gb` |
 | `no Kaggle account` | `task kaggle-check`, then see Kaggle |
 | `MOSDAC_USERNAME/... not set` | expected without credentials; INSAT is skipped |
-| a `train`/`evaluate` command raising | not built yet, see Status |
 
 ## Status
 
-The data pipeline works end to end: three sensors ingest, the index is append-only and resumable,
-EDA is window-aware, and publishing versions a stable Kaggle slug with a generated dataset card.
-Verified against live sources and on a real Kaggle kernel.
+| Part | State |
+|---|---|
+| Data pipeline | Three sensors ingest, append-only resumable index, window-aware EDA, versioned Kaggle datasets |
+| Training | `antara train`: GapUNet and a flow-based pyramid (`a1_pyramid`), chronological splits, per sensor x gap metrics against the linear blend, all tracked in MLflow |
+| Registry | `antara-interpolator` with `champion` / `challenger` aliases; `compare --gate` is the CI model gate |
+| Serving | FastAPI on EC2 behind nginx: indexed and upload interpolation, timeline, NetCDF/GIF export, drift, model card; Redis cache; Prometheus + Grafana |
+| Frontend | Next.js on Vercel, all display constants from `/v1/config` |
+| Orchestration | Seven Airflow DAGs over the CLI; not deployed, run locally with `task airflow-up` |
+| Pipeline | `dvc.yaml`: validate → features → train → evaluate, `dvc repro` |
+| Alerts | Prometheus rules in `docker/prometheus/alerts.yml` (API down, 5xx rate, latency, invalid pixels) |
 
-Not built: `validate`, `features`, `train`, `evaluate`, drift detection, `dvc.yaml`. Those CLI
-commands exist as stubs that raise. The API serves `/health`; the frontend is being rebuilt. No
-performance figure appears in any document until a run produces it.
+Not built: shadow SSIM on the high-cadence sensors, the a2/a3 architectures.

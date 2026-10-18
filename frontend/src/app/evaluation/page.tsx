@@ -1,9 +1,9 @@
-import { PageHeader } from "@/components/layout/page-header";
 import { EmptyState, Panel, ProbeNotice } from "@/components/layout/panel";
+import { Findings } from "@/components/findings";
 import { defaultRunId } from "@/features/evaluation/analysis";
 import { RunBreakdown } from "@/features/evaluation/components/run-breakdown";
 import { RunsTable } from "@/features/evaluation/components/runs-table";
-import { probe, type EvalRun, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import { probe, type EvalRun, type EvaluationRuns, type Insights, type Links, type ModelInfo } from "@/lib/api";
 import { getConfig, summaryMetrics } from "@/lib/config";
 import { firstParam, listParam, type SearchParams } from "@/lib/url-state";
 
@@ -13,11 +13,12 @@ const bySsim = (a: EvalRun, b: EvalRun) => (b.test?.ssim_mean ?? -Infinity) - (a
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const sp = await searchParams;
-  const [cfg, res, info, links] = await Promise.all([
+  const [cfg, res, info, links, insights] = await Promise.all([
     getConfig(),
     probe<EvaluationRuns>("/v1/evaluation/runs", { timeoutMs: 15_000 }),
     probe<ModelInfo>("/v1/model/info"),
     probe<Links>("/v1/links", { timeoutMs: 3_000 }),
+    probe<Insights>("/v1/insights"),
   ]);
 
   const data = res.state === "ok" && res.data.available !== false ? res.data : null;
@@ -33,8 +34,8 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
 
   return (
     <>
-      <PageHeader title="Evaluation" description="Test metrics per sensor and gap, against the baseline" />
       <div className="space-y-4 p-4 sm:p-6">
+        <Findings items={insights.state === "ok" ? insights.data.model : null} title={insights.state === "ok" && insights.data.run_name ? `Findings for ${insights.data.run_name} (served)` : "Findings"} />
         {data && runs.length ? (
           <Panel title="Run breakdown" id="eval-breakdown">
             <RunBreakdown

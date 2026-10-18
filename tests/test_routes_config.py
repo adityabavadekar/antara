@@ -66,6 +66,7 @@ def test_shape_and_values_follow_params(client: TestClient) -> None:
         "sizes": display["crop_sizes"],
         "default": display["crop_default"],
         "timeline_default": body["crop"]["timeline_default"],
+        "timeline_max_frames": 24,
         "min": MIN_CROP,
         "max": MAX_CROP,
     }
@@ -124,3 +125,10 @@ def test_etag_and_304(client: TestClient) -> None:
     assert again.status_code == 304
     assert again.content == b""
     assert client.get("/v1/config", headers={"If-None-Match": '"stale"'}).status_code == 200
+
+
+def test_config_sensor_geography(client) -> None:
+    insat = next(s for s in client.get("/v1/config").json()["sensors"] if s["id"] == "insat3ds")
+    assert insat["sub_lon_deg"] == 82.0
+    assert insat["default_region"]["label"] == "Central India"
+    assert insat["dataset_url"].endswith("antara-insat3ds-frames")

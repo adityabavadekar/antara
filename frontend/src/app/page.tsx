@@ -1,14 +1,16 @@
 import { Activity, Database, HardDrive, Layers } from "lucide-react";
 
-import { PageHeader } from "@/components/layout/page-header";
 import { StatCard } from "@/components/layout/stat";
+import { Findings } from "@/components/findings";
 import { ActivityCard } from "@/features/overview/components/activity-card";
 import { HealthCard } from "@/features/overview/components/health-card";
 import { ModelInProductionCard } from "@/features/overview/components/model-card";
 import { MonitoringCard } from "@/features/overview/components/monitoring-card";
+import { OverviewPlots } from "@/features/overview/components/overview-plots";
 import { PipelineCard } from "@/features/overview/components/pipeline-card";
 import { QuickActions } from "@/features/overview/components/quick-actions";
-import { probe, type CorpusCoverage, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import { StormWatchCard } from "@/features/overview/components/storm-watch-card";
+import { probe, type CorpusCoverage, type EvaluationRuns, type Insights, type Links, type ModelInfo } from "@/lib/api";
 import { getMetricSpecs } from "@/lib/config";
 import { fmtInt, fmtNum, fmtTime } from "@/lib/format";
 import { perSensorScores } from "@/lib/model";
@@ -17,11 +19,13 @@ import { perSensorScores } from "@/lib/model";
 export const dynamic = "force-dynamic";
 
 export default async function Page() {
-  const [info, links, coverage] = await Promise.all([
+  const [info, links, coverage, insights] = await Promise.all([
     probe<ModelInfo>("/v1/model/info"),
     probe<Links>("/v1/links", { timeoutMs: 3_000 }),
     probe<CorpusCoverage>("/v1/corpus/coverage"),
+    probe<Insights>("/v1/insights"),
   ]);
+  const ins = insights.state === "ok" ? insights.data : null;
   const mlflow = links.state === "ok" ? links.data.mlflow : null;
   const grafana = links.state === "ok" ? links.data.grafana : null;
 
@@ -47,8 +51,8 @@ export default async function Page() {
 
   return (
     <>
-      <PageHeader title="Overview" description="Served model, pipeline and health" />
       <div className="space-y-4 p-4 sm:p-6">
+        <Findings items={ins ? [...ins.model.slice(0, 3), ...ins.corpus.filter((i) => i.tone === "warn")] : null} title={ins?.run_name ? `Findings for ${ins.run_name}` : "Findings"} />
         <dl className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           <StatCard
             label="Served model"
@@ -74,6 +78,8 @@ export default async function Page() {
           />
           <StatCard label="Frames on disk" value={fmtInt(local)} hint={newest ? `Newest ${fmtTime(newest)}` : undefined} icon={HardDrive} />
         </dl>
+        <StormWatchCard />
+        <OverviewPlots info={model} coverage={coverage.state === "ok" ? coverage.data : null} />
         <div className="grid gap-4 lg:grid-cols-7">
           <ModelInProductionCard info={info} scores={scores} mlflow={mlflow} />
           <HealthCard grafana={grafana} className="lg:col-span-3" />

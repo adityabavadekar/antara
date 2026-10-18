@@ -80,12 +80,22 @@ def test_score_perfect_prediction() -> None:
     gt = torch.rand(3, 1, 32, 32)
     blend = gt + 0.1
     m = score(gt, gt, blend, CFG)
-    assert set(m) == {"l1_k", "rmse_k", "psnr", "ssim", "dice_240k", "residual_k"}
+    assert {"l1_k", "rmse_k", "psnr", "ssim", "dice_240k", "residual_k"} <= set(m)
     assert m["l1_k"] == 0.0
     assert m["rmse_k"] == 0.0
     assert m["ssim"] == pytest.approx(1.0, abs=1e-6)
     assert m["dice_240k"] == 1.0
     assert m["residual_k"] == pytest.approx(0.1 * CFG.norm_range_k, rel=1e-4)
+
+
+def test_score_convective_subset() -> None:
+    gt = torch.full((2, 1, 32, 32), 0.9)
+    gt[0, :, :16] = 0.1  # half the first crop colder than 240 K
+    pred = gt + 0.01
+    m = score(pred, gt, gt, CFG)
+    assert m["l1_k_convective"] == pytest.approx(0.01 * CFG.norm_range_k, rel=1e-3)
+    assert "ssim_convective" in m
+    assert "l1_k_convective" not in score(gt[1:], gt[1:], gt[1:], CFG)
 
 
 def test_evaluate_baseline_keys() -> None:

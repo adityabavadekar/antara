@@ -1,12 +1,22 @@
 import { Activity, Crosshair, Gauge, Layers, Tag, Waves } from "lucide-react";
 
 import { PageHeader } from "@/components/layout/page-header";
+
 import { Panel, ProbeNotice } from "@/components/layout/panel";
 import { StatCard } from "@/components/layout/stat";
 import { Button } from "@/components/ui/button";
+import { ExplainTab } from "@/features/model/components/explain-tab";
 import { ModelTabs } from "@/features/model/components/model-tabs";
 import { CardTab, HistoryTab, LineageTab, OverviewTab, PerformanceTab } from "@/features/model/components/model-view";
-import { mlflowModelVersionLink, mlflowRunLink, probe, type EvaluationRuns, type Links, type ModelInfo } from "@/lib/api";
+import {
+  mlflowModelVersionLink,
+  mlflowRunLink,
+  probe,
+  type Attribution,
+  type EvaluationRuns,
+  type Links,
+  type ModelInfo,
+} from "@/lib/api";
 import { getConfig, summaryMetrics } from "@/lib/config";
 import { fmtNum } from "@/lib/format";
 import { perSensorScores } from "@/lib/model";
@@ -18,10 +28,11 @@ const STAT_ICONS = [Activity, Gauge, Waves, Crosshair];
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const sp = await searchParams;
-  const [cfg, info, links] = await Promise.all([
+  const [cfg, info, links, xai] = await Promise.all([
     getConfig(),
     probe<ModelInfo>("/v1/model/info"),
     probe<Links>("/v1/links", { timeoutMs: 3_000 }),
+    probe<Attribution>("/v1/explain/attribution"),
   ]);
   if (!cfg) return null; // the root layout shows the config notice
   const l = links.state === "ok" ? links.data : null;
@@ -63,6 +74,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
         }
       />
       <div className="space-y-4 p-4 sm:p-6">
+        
         {!data ? (
           <Panel title="Model" id="model-none">
             <ProbeNotice result={info} endpoint="GET /v1/model/info" label="Model info" contract="v1" />
@@ -97,6 +109,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<Sea
                   label: "Lineage",
                   content: <LineageTab lineage={data.lineage} reason={data.registry_reason ?? null} repo={l?.repo ?? null} reg={reg} />,
                 },
+                { value: "explain", label: "Explainability", content: <ExplainTab result={xai} /> },
                 { value: "history", label: "History", content: <HistoryTab info={data} mlflow={mlflow} /> },
               ]}
             />

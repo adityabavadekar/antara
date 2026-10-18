@@ -131,7 +131,7 @@ class TripletIndex:
     def __init__(self, cache: FrameCache, cfg: TrainConfig) -> None:
         self.splits: dict[str, dict[Key, list[datetime]]] = {s: {} for s in SPLITS}
         self._lineage: dict[str, str] = {}
-        r_train, r_val, _ = cfg.split_ratios
+        r_train, _, r_test = cfg.split_ratios
         for sensor in cfg.sensors:
             ts = cache.timestamps(sensor)
             n = len(ts)
@@ -139,7 +139,8 @@ class TripletIndex:
             windows: list[tuple[str, datetime, datetime, bool]] = []
             if n:
                 cut_val = ts[min(int(n * r_train), n - 1)]
-                cut_test = ts[min(int(n * (r_train + r_val)), n - 1)]
+                # From the test ratio: 0.7 + 0.1 is 0.7999... in floating point.
+                cut_test = ts[min(int(n * (1.0 - r_test)), n - 1)]
                 windows = [
                     ("train", ts[0], cut_val, False),
                     ("val", cut_val, cut_test, False),

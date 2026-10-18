@@ -159,13 +159,19 @@ def drift_report(now: datetime | None = None) -> dict[str, Any]:
     trigger, reason = monitoring.retrain_decision(
         drift_tests, None, ssim_floor, min_new, new_frames
     )
+    signals = {
+        "drift": any(t.drifted for t in drift_tests),
+        "ssim_floor_breach": False,
+        "new_data": new_frames >= min_new,
+    }
+    if "new_data" in (retrain.get("trigger_on") or []) and signals["new_data"] and not trigger:
+        trigger, reason = True, f"{new_frames} new frames (>= {min_new})"
     cooled = days >= cooldown
     if trigger and not cooled:
         reason = f"{reason}; but only {days:g} days since the last run (< {cooldown:g})"
     if mlflow_error:
         reason = f"{reason} (MLflow unavailable: {mlflow_error})"
 
-    signals = {"drift": any(t.drifted for t in drift_tests), "ssim_floor_breach": False}
     report: dict[str, Any] = {
         "new_frames": new_frames,
         "days_since_last_run": days,

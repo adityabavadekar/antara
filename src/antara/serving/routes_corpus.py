@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from collections.abc import Iterator
@@ -16,8 +17,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from antara.config import get_settings
-from antara.serving import cache, corpus, scoring
+from antara.config import get_params, get_settings
+from antara.serving import cache, corpus, geo, metrics, places, provenance, runs, scoring
 from antara.serving.corpus import Frame, SensorConfig, iso
 from antara.serving.inference import b64_to_array, pipeline
 from antara.serving.render import (
@@ -82,9 +83,39 @@ def _crop(
 ) -> tuple[np.ndarray, dict[str, Any]]:
     arr = corpus.load_pixels(sensor, frame.path)
     shape = (int(arr.shape[0]), int(arr.shape[1]))
-    r0, c0, s = corpus.crop_window(shape, size, center)
+    r0, c0, s = corpus.crop_window(shape, size, center or geo.default_center(sensor, shape))
     info = {"row": r0, "col": c0, "size": s, "frame_shape": list(shape)}
     return corpus.crop_kelvin(arr, r0, c0, s), info
+
+
+def _with_places(geos: dict[str, Any] | None, crop: dict[str, Any]) -> dict[str, Any] | None:
+    shape = tuple(crop["frame_shape"])
+    g = geo.crop_geo(geos, shape, crop["row"], crop["col"], crop["size"])
+    if g is not None:
+        g["places"] = places.crop_places(geos, shape, crop["row"], crop["col"], crop["size"])
+    return g
+
+
+def latlon_center(sensor: str, latlon: str | list[float]) -> tuple[int, int]:
+    """Pixel of a latitude/longitude on the sensor's grid, for crops given as places."""
+    try:
+        lat, lon = (float(v) for v in (latlon.split(",") if isinstance(latlon, str) else latlon))
+    except (TypeError, ValueError):
+        raise HTTPException(
+            status_code=422, detail="'latlon' must be 'lat,lon' in degrees"
+        ) from None
+    geos = (get_params().get("data", {}).get("geos") or {}).get(sensor)
+    frames = corpus.load_frames(sensor) or []
+    shape_text = next((f.row.get("shape") for f in frames if f.row.get("shape")), None)
+    if not geos or not shape_text:
+        raise HTTPException(status_code=422, detail=f"no navigation for {sensor}")
+    rows, cols = (int(x) for x in str(shape_text).split("x"))
+    px = geo.pixel(geo.projection(geos, (rows, cols)), lat, lon)
+    if px is None:
+        raise HTTPException(
+            status_code=422, detail=f"{lat:g}, {lon:g} is not visible from {sensor}"
+        )
+    return px
 
 
 def _crop_at(sensor: str, frame: Frame, crop: dict[str, Any]) -> np.ndarray:
@@ -216,6 +247,9 @@ class IndexedInterpolateRequest(BaseModel):
     t0: str = Field(description="ISO-8601 timestamp of an indexed, locally present frame")
     gap_min: int = Field(60, description="Minutes from T0 to T2; a multiple of the cadence")
     center: list[int] | None = Field(None, description="[row, col] of the crop centre")
+    center_latlon: list[float] | None = Field(
+        None, description="[lat, lon] of the crop centre, used when 'center' is absent"
+    )
     size: int = DEFAULT_CROP
     include_arrays: bool = Field(
         False, description="Also return 8-bit BT codes per frame for client colormaps and probes"
@@ -228,6 +262,7 @@ class _Triplet:
 
     f0: Frame
     f2: Frame
+    f1: Frame | None
     t1: datetime
     a0: np.ndarray
     a2: np.ndarray
@@ -276,13 +311,26 @@ def _resolve_triplet(req: IndexedInterpolateRequest) -> _Triplet:
     a0, crop = _crop(req.sensor, f0, req.size, center)
     a2 = _crop_at(req.sensor, f2, crop)
     truth = _crop_at(req.sensor, f1, crop) if f1 is not None else None
-    return _Triplet(f0, f2, f1.t if f1 is not None else t1, a0, a2, truth, crop)
+    return _Triplet(f0, f2, f1, f1.t if f1 is not None else t1, a0, a2, truth, crop)
 
 
 def _interpolate_indexed(req: IndexedInterpolateRequest) -> dict[str, Any]:
     start = time.perf_counter()
     tr = _resolve_triplet(req)
     payload = interpolation_payload(req.sensor, tr.a0, tr.a2, tr.truth, req.include_arrays)
+    cfg = _config(req.sensor)
+    prov = provenance.build(
+        req.sensor,
+        tr.f0,
+        tr.f2,
+        tr.f1,
+        tr.t1,
+        req.gap_min,
+        cfg.cadence_min,
+        cfg.tolerance_min,
+        tr.crop,
+        {"T0": tr.a0, "T2": tr.a2, "T1": tr.truth},
+    )
     return {
         "sensor": req.sensor,
         "source": "index",
@@ -292,6 +340,7 @@ def _interpolate_indexed(req: IndexedInterpolateRequest) -> dict[str, Any]:
         "gap_min": req.gap_min,
         "crop": tr.crop,
         **payload,
+        "provenance": prov,
         "total_ms": round((time.perf_counter() - start) * 1000, 1),
     }
 
@@ -357,6 +406,8 @@ class _Densified:
     crop: dict[str, Any] | None = None
     skipped: list[dict[str, Any]] = field(default_factory=list)
     model_ms: float = 0.0
+    # Parallel to what `frames()` yields: the file of a native frame, the pair of a synthesized one.
+    sources: list[dict[str, Any]] = field(default_factory=list)
 
     def frames(self) -> Iterator[tuple[datetime, Literal["native", "interpolated"], np.ndarray]]:
         """(t, kind, crop) in time order; only the previous native crop is kept alive."""
@@ -372,11 +423,19 @@ class _Densified:
                 if abs(gap - self.cfg.cadence_min) <= self.cfg.tolerance_min:
                     pred, result = _synthesize(self.sensor, a0, arr)
                     self.model_ms += result["latency_ms"]
+                    self.sources.append(
+                        {
+                            "kind": "synthesized",
+                            "from": [iso(f0.t), iso(f.t)],
+                            "files": [f0.path.name, f.path.name],
+                        }
+                    )
                     yield f0.t + (f.t - f0.t) / 2, "interpolated", pred
                 else:
                     self.skipped.append(
                         {"t0": iso(f0.t), "t2": iso(f.t), "reason": f"gap {gap:.0f} min"}
                     )
+            self.sources.append(provenance.frame_entry("frame", f, self.sensor))
             yield f.t, "native", arr
             prev = (f, arr)
 
@@ -412,9 +471,22 @@ def _timeline(
 ) -> dict[str, Any]:
     t_start = time.perf_counter()
     d = _densify(sensor, start, count, size, center)
-    out = [{"t": iso(t), "kind": kind, "image": render_thermal(arr)} for t, kind, arr in d.frames()]
+    out = [
+        {
+            "t": iso(t),
+            "kind": kind,
+            "image": render_thermal(arr),
+            "array": quantize_bt(arr, MAX_IMAGE_SIDE),
+        }
+        for t, kind, arr in d.frames()
+    ]
+    for frame, source in zip(out, d.sources, strict=True):
+        frame["source"] = source
+    crop = d.crop or {}
+    geos = (get_params().get("data", {}).get("geos") or {}).get(sensor)
     return {
         "sensor": sensor,
+        "geo": _with_places(geos, crop) if crop else None,
         "cadence_min": corpus.minutes(d.cfg.cadence_min),
         "densified_cadence_min": corpus.minutes(d.cfg.cadence_min / 2),
         "crop": d.crop,
@@ -425,6 +497,161 @@ def _timeline(
         "backend": pipeline.backend,
         "model_version": model_version(),
     }
+
+
+def _nowcast(sensor: str, count: int, size: int, center: str | None) -> dict[str, Any]:
+    from antara import nowcast
+
+    started = time.perf_counter()
+    params = get_params()
+    d = _densify(sensor, None, count, size, center)
+    frames = list(d.frames())
+    crop = d.crop or {}
+    geos = (params.get("data", {}).get("geos") or {}).get(sensor)
+    alerts = nowcast.detect(
+        [(corpus.parse_time(iso(t)), kind, arr) for t, kind, arr in frames],
+        nowcast.Thresholds.from_params(params),
+        sensor,
+        geos,
+        crop,
+    )
+    t_last, kind_last, last = frames[-1]
+    metrics.NOWCAST_SECONDS.labels(sensor).observe(time.perf_counter() - started)
+    return {
+        "sensor": sensor,
+        "crop": crop,
+        "geo": _with_places(geos, crop) if crop else None,
+        "thresholds": params.get("nowcast") or {},
+        "window": {"first": iso(frames[0][0]), "last": iso(t_last), "steps": len(frames) - 1},
+        "latest": {
+            "t": iso(t_last),
+            "kind": kind_last,
+            "image": render_thermal(last),
+            "array": quantize_bt(last, MAX_IMAGE_SIDE),
+        },
+        "alerts": alerts,
+        "counts": {
+            "warning": sum(a["severity"] == "warning" for a in alerts),
+            "watch": sum(a["severity"] == "watch" for a in alerts),
+        },
+        "geojson": nowcast.to_geojson(alerts, sensor),
+        "model_version": model_version(),
+    }
+
+
+@router.get("/v1/nowcast/{sensor}", response_model=None)
+def nowcast_alerts(
+    request: Request,
+    sensor: str,
+    count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
+    size: int = DEFAULT_CROP,
+    center: str | None = None,
+    latlon: str | None = Query(
+        None, description="'lat,lon' region centre, used when 'center' is absent"
+    ),
+) -> Response:
+    """Rapid cloud-top cooling cells in the latest densified sequence over a region."""
+    _config(sensor)
+    if center is None and latlon:
+        center = ",".join(str(v) for v in latlon_center(sensor, latlon))
+    return cache.json_response(
+        request,
+        "nowcast",
+        _nowcast_key(sensor, count, size, center),
+        INFERENCE_TTL_S,
+        lambda: _nowcast(sensor, count, size, center),
+        cache.PRIVATE_LONG,
+        etag_from_body=False,
+    )
+
+
+def _nowcast_key(sensor: str, count: int, size: int, center: str | None) -> dict[str, Any]:
+    return {
+        **_timeline_key(sensor, None, count, size, center),
+        "nowcast": get_params().get("nowcast"),
+    }
+
+
+ALERT_SUMMARY_KEYS = ("time", "severity", "latlon", "country", "area_km2", "min_bt_k")
+
+
+def _region_summary(sensor: str, region: dict[str, Any], count: int) -> dict[str, Any]:
+    center = ",".join(str(v) for v in latlon_center(sensor, [region["lat"], region["lon"]]))
+    body, _, _ = cache.cached_body(
+        "nowcast",
+        _nowcast_key(sensor, count, DEFAULT_CROP, center),
+        INFERENCE_TTL_S,
+        lambda: cache.render_json(_nowcast(sensor, count, DEFAULT_CROP, center)),
+    )
+    d = json.loads(body)
+    alerts = sorted(d["alerts"], key=lambda a: (a["severity"] != "warning", a["min_bt_k"]))
+    latest = [a for a in alerts if a["time"] == d["window"]["last"]]
+    return {
+        **region,
+        "counts": d["counts"],
+        "latest_counts": {
+            "warning": sum(a["severity"] == "warning" for a in latest),
+            "watch": sum(a["severity"] == "watch" for a in latest),
+        },
+        "coldest_top_k": min((a["min_bt_k"] for a in alerts), default=None),
+        "strongest_cooling_k_per_15min": min(
+            (a["cooling_k_per_15min"] for a in alerts), default=None
+        ),
+        "top": [
+            {k: a[k] for k in ALERT_SUMMARY_KEYS}
+            | {"cooling_k_per_15min": a["cooling_k_per_15min"]}
+            for a in alerts[:3]
+        ],
+        "window": d["window"],
+    }
+
+
+def nowcast_regions_data(sensor: str, count: int = 6) -> dict[str, Any]:
+    from antara.serving.routes_config import visible_regions
+
+    watch = (get_params().get("nowcast") or {}).get("watch_regions")
+    regions = [r for r in visible_regions(sensor) if not watch or r["id"] in watch]
+    out: list[dict[str, Any]] = []
+    for r in regions:
+        try:
+            out.append(_region_summary(sensor, r, count))
+        except HTTPException as err:
+            out.append({**r, "error": str(err.detail)})
+    ok = [r for r in out if "counts" in r]
+    summary = {
+        "sensor": sensor,
+        "regions": out,
+        "latest": max((r["window"]["last"] for r in ok), default=None),
+        "totals": {
+            "warning": sum(r["counts"]["warning"] for r in ok),
+            "watch": sum(r["counts"]["watch"] for r in ok),
+        },
+        "thresholds": get_params().get("nowcast") or {},
+        "model_version": model_version(),
+    }
+    metrics.record_nowcast(summary)
+    return summary
+
+
+@router.get("/v1/nowcast/{sensor}/regions", response_model=None)
+def nowcast_regions(
+    request: Request, sensor: str, count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT)
+) -> Response:
+    """Alert counts per named region over the latest scans: a national storm watch."""
+    _config(sensor)
+    return cache.json_response(
+        request,
+        "nowcast_regions",
+        {**_nowcast_key(sensor, count, DEFAULT_CROP, None), "regions": visible_regions_key()},
+        INFERENCE_TTL_S,
+        lambda: nowcast_regions_data(sensor, count),
+        cache.PRIVATE_LONG,
+        etag_from_body=False,
+    )
+
+
+def visible_regions_key() -> Any:
+    return (get_params().get("display") or {}).get("regions")
 
 
 GIF_FRAME_MS = 500
@@ -595,11 +822,19 @@ def _indexed_key(req: IndexedInterpolateRequest) -> dict[str, Any]:
 
 
 @router.post("/v1/interpolate/indexed", response_model=None)
-def interpolate_indexed(req: IndexedInterpolateRequest) -> Response:
+def interpolate_indexed(req: IndexedInterpolateRequest, request: Request) -> Response:
     _config(req.sensor)
-    return cache.json_response(
+    if req.center is None and req.center_latlon is not None:
+        req = req.model_copy(update={"center": list(latlon_center(req.sensor, req.center_latlon))})
+    res = cache.json_response(
         None, "interpolate", _indexed_key(req), INFERENCE_TTL_S, lambda: _interpolate_indexed(req)
     )
+    body = bytes(res.body)
+    summary = runs.summarize(
+        json.loads(body), {"size": req.size, "center": req.center, "files": None}
+    )
+    res.headers["X-Run-Id"] = runs.record(runs.user_of(request), summary, body)
+    return res
 
 
 @router.post(
@@ -637,8 +872,13 @@ def timeline(
     count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
     size: int = DEFAULT_TIMELINE_CROP,
     center: str | None = None,
+    latlon: str | None = Query(
+        None, description="'lat,lon' crop centre, used when 'center' is absent"
+    ),
 ) -> Response:
     _config(sensor)
+    if center is None and latlon:
+        center = ",".join(str(v) for v in latlon_center(sensor, latlon))
     return cache.json_response(
         request,
         "timeline",
@@ -663,9 +903,14 @@ def timeline_export(
     count: int = Query(6, ge=2, le=MAX_TIMELINE_COUNT),
     size: int = DEFAULT_TIMELINE_CROP,
     center: str | None = None,
+    latlon: str | None = Query(
+        None, description="'lat,lon' crop centre, used when 'center' is absent"
+    ),
 ) -> Response:
     """The densified sequence as an animated GIF or a CF NetCDF with a `synthesized` flag."""
     _config(sensor)
+    if center is None and latlon:
+        center = ",".join(str(v) for v in latlon_center(sensor, latlon))
     return _cached_attachment(
         request,
         f"export_{format}",

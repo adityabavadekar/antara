@@ -21,13 +21,11 @@ with DAG(
 ) as dag:
 
     @task
-    def densify(data_interval_start=None) -> str:
-        """By alias, not checkpoint path, so promotion swaps the model with no rebuild.
-        Bounded to the run's interval so a backfill cannot fan out to the whole corpus.
-        """
+    def densify() -> str:
+        """By alias, not checkpoint path, so promotion swaps the model with no rebuild."""
         cfg = params()
         alias = cfg["promote"]["champion_alias"]
-        day = pendulum.instance(data_interval_start).to_date_string()
-        return antara("interpolate-batch", "--alias", alias, "--date", day, "--format", "nc")
+        sensor = cfg["data"].get("batch_sensor", "insat3ds")
+        return antara("interpolate-batch", "--alias", alias, "--sensor", sensor, "--date", "latest")
 
     densify()
