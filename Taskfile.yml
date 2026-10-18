@@ -107,7 +107,7 @@ tasks:
 
   deploy:
     desc: "deploy the pushed branch to EC2 (args after --, e.g. task deploy -- --dry-run)"
-    cmds: [deploy/deploy.sh {{.CLI_ARGS}}]
+    cmds: ['deploy/deploy.sh {{.CLI_ARGS}}']
 
   fe-dev:
     desc: frontend dev server on :3000

@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>INSAT-3DS and 3DR as Ground Truth</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root {
+  --bg: #f4f6f9; --surface: #ffffff; --fg: #14202e; --muted: #5b6878; --rule: #dfe5ec;
+  --s: #0b5fa5;        /* INSAT-3DS */
+  --r: #d9570f;        /* INSAT-3DR */
+  --m: #6b4fbb;        /* model frame */
+  --soft-s: #e3eef8; --soft-r: #fbe9dd; --soft-m: #ece7f8; --india: #1d7a46;
+  --font: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0e151d; --surface: #131c26; --fg: #e6edf4; --muted: #9aa9b9; --rule: #26323f;
+    --s: #6fb3f0; --r: #ff8a3d; --m: #a993f0;
+    --soft-s: #16314a; --soft-r: #3a2415; --soft-m: #2a2342; --india: #5cc98b; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 32px 20px 48px; display: grid; gap: 22px; }
+h1 { margin: 0; font-size: 24px; font-weight: 600; text-wrap: balance; }
+h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+p { margin: 0; }
+.sub { color: var(--muted); max-width: 72ch; }
+.card { background: var(--surface); border: 1px solid var(--rule); border-radius: 14px; padding: 18px 20px; display: grid; gap: 12px; }
+.fig { overflow-x: auto; }
+.fig svg { display: block; width: 100%; min-width: 760px; height: auto; }
+svg text { font-family: var(--font); }
+.mono { font-family: var(--mono); }
+.key { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: 13px; color: var(--muted); }
+.key b { display: inline-block; width: 12px; height: 12px; border-radius: 50%; vertical-align: -1px; margin-right: 6px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 22px; }
+ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--rule); }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; }
+td.n { text-align: right; }
+tr.best td { font-weight: 600; }
+.note { font-size: 13.5px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>INSAT-3DS and INSAT-3DR are each other's ground truth</h1>
+    <p class="sub">Each satellite scans every 30 minutes, offset 15 minutes from the other. Every 3DR scan lands exactly between two 3DS scans, so the real 3DR image can score the 15-minute frame the model creates from 3DS, and the other way round.</p>
+  </div>
+
+  <div class="card">
+    <h2>In time: scans interleave every 15 minutes</h2>
+    <div class="fig">
+      <svg viewBox="0 0 960 300" role="img" aria-label="Timeline from 10:00 to 12:00 UTC. INSAT-3DS scans at 10:00, 10:30, 11:00, 11:30 and 12:00. INSAT-3DR scans at 10:15, 10:45, 11:15 and 11:45. The model fills 10:15 from the 3DS scans at 10:00 and 10:30, and the real 3DR scan at 10:15 is the truth.">
+        <!-- x = 110 + minutes * 6.5 ; 10:00 → 110, 12:00 → 890 -->
+        <g fill="var(--muted)" font-size="12" text-anchor="middle">
+          <text x="110" y="286">10:00</text><text x="207.5" y="286">10:15</text><text x="305" y="286">10:30</text>
+          <text x="402.5" y="286">10:45</text><text x="500" y="286">11:00</text><text x="597.5" y="286">11:15</text>
+          <text x="695" y="286">11:30</text><text x="792.5" y="286">11:45</text><text x="890" y="286">12:00 UTC</text>
+        </g>
+        <g stroke="var(--rule)" stroke-width="1">
+          <path d="M110 40 V266 M207.5 40 V266 M305 40 V266 M402.5 40 V266 M500 40 V266 M597.5 40 V266 M695 40 V266 M792.5 40 V266 M890 40 V266"/>
+        </g>
+
+        <text x="0" y="74" fill="var(--s)" font-weight="600" font-size="14">INSAT-3DS</text>
+        <text x="0" y="92" fill="var(--muted)" font-size="12">:00 and :30</text>
+        <path d="M110 80 H890" stroke="var(--s)" stroke-opacity="0.35" stroke-width="2"/>
+        <g fill="var(--s)"><circle cx="110" cy="80" r="9"/><circle cx="305" cy="80" r="9"/><circle cx="500" cy="80" r="9"/><circle cx="695" cy="80" r="9"/><circle cx="890" cy="80" r="9"/></g>
+
+        <text x="0" y="214" fill="var(--r)" font-weight="600" font-size="14">INSAT-3DR</text>
+        <text x="0" y="232" fill="var(--muted)" font-size="12">:15 and :45</text>
+        <path d="M110 220 H890" stroke="var(--r)" stroke-opacity="0.35" stroke-width="2"/>
+        <g fill="var(--r)"><circle cx="207.5" cy="220" r="9"/><circle cx="402.5" cy="220" r="9"/><circle cx="597.5" cy="220" r="9"/><circle cx="792.5" cy="220" r="9"/></g>
+
+        <!-- example 1: 3DS pair predicts 10:15, 3DR is truth -->
+        <path d="M110 92 Q150 150 199 146" fill="none" stroke="var(--m)" stroke-width="1.6"/>
+        <path d="M305 92 Q265 150 216 146" fill="none" stroke="var(--m)" stroke-width="1.6"/>
+        <rect x="186" y="134" width="43" height="24" rx="6" fill="var(--soft-m)" stroke="var(--m)" stroke-width="1.6"/>
+        <text x="207.5" y="150" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m)">model</text>
+        <path d="M207.5 158 V208" stroke="var(--r)" stroke-width="1.6" stroke-dasharray="4 3"/>
+        <text x="216" y="190" font-size="12" fill="var(--r)" font-weight="500">compare</text>
+
+        <!-- example 2: 3DR pair predicts 11:00, 3DS is truth -->
+        <path d="M402.5 208 Q440 150 488 154" fill="none" stroke="var(--m)" stroke-width="1.6"/>
+        <path d="M597.5 208 Q560 150 512 154" fill="none" stroke="var(--m)" stroke-width="1.6"/>
+        <rect x="478.5" y="142" width="43" height="24" rx="6" fill="var(--soft-m)" stroke="var(--m)" stroke-width="1.6"/>
+        <text x="500" y="158" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--m)">model</text>
+        <path d="M500 142 V92" stroke="var(--s)" stroke-width="1.6" stroke-dasharray="4 3"/>
+        <text x="508" y="122" font-size="12" fill="var(--s)" font-weight="500">compare</text>
+      </svg>
+    </div>
+    <div class="key">
+      <span><b style="background: var(--s)"></b>INSAT-3DS scan</span>
+      <span><b style="background: var(--r)"></b>INSAT-3DR scan</span>
+      <span><b style="background: var(--m); border-radius: 3px"></b>15-minute frame made by the model</span>
+    </div>
+    <p class="note">Used in Antara: 3DS pairs (10:00, 10:30) are scored against 3DR at 10:15. The reverse direction works the same way.</p>
+  </div>
+
+  <div class="card">
+    <h2>In space: both see India, from 8° apart</h2>
+    <div class="fig">
+      <svg viewBox="0 0 960 220" role="img" aria-label="Longitude strip from 0 to 160 degrees east. INSAT-3DR sits at 74 east and INSAT-3DS at 82 east. Their usable views overlap from about 12 to 144 east, which covers India at 68 to 97 east.">
+        <!-- x = 60 + lon * 5.25 -->
+        <g fill="var(--muted)" font-size="12" text-anchor="middle">
+          <text x="60" y="210">0°</text><text x="217.5" y="210">30°E</text><text x="375" y="210">60°E</text>
+          <text x="532.5" y="210">90°E</text><text x="690" y="210">120°E</text><text x="847.5" y="210">150°E</text>
+        </g>
+        <path d="M60 190 H900" stroke="var(--rule)" stroke-width="1.5"/>
+        <g stroke="var(--rule)"><path d="M60 186 V194 M217.5 186 V194 M375 186 V194 M532.5 186 V194 M690 186 V194 M847.5 186 V194"/></g>
+
+        <rect x="417" y="40" width="152" height="150" fill="var(--india)" fill-opacity="0.12"/>
+        <text x="493" y="58" text-anchor="middle" font-size="12.5" font-weight="600" fill="var(--india)">India 68–97°E</text>
+
+        <rect x="81" y="120" width="735" height="20" rx="10" fill="var(--r)" fill-opacity="0.22" stroke="var(--r)"/>
+        <text x="88" y="114" font-size="12" fill="var(--r)" font-weight="500">3DR usable view ≈ 4–144°E</text>
+        <rect x="123" y="150" width="735" height="20" rx="10" fill="var(--s)" fill-opacity="0.22" stroke="var(--s)"/>
+        <text x="852" y="184" text-anchor="end" font-size="12" fill="var(--s)" font-weight="500">3DS usable view ≈ 12–152°E</text>
+
+        <g>
+          <path d="M448.5 78 V120" stroke="var(--r)" stroke-dasharray="3 3"/>
+          <circle cx="448.5" cy="78" r="8" fill="var(--r)"/>
+          <text x="436" y="82" text-anchor="end" font-size="13" font-weight="600" fill="var(--r)">3DR 74°E</text>
+          <path d="M490.5 92 V150" stroke="var(--s)" stroke-dasharray="3 3"/>
+          <circle cx="490.5" cy="92" r="8" fill="var(--s)"/>
+          <text x="503" y="96" font-size="13" font-weight="600" fill="var(--s)">3DS 82°E</text>
+        </g>
+      </svg>
+    </div>
+    <p class="note">Usable view is taken as about ±70° of longitude from each satellite; beyond that the view angle is too low. Same imager, same TIR1 channel (10.8 µm), same 4 km grid.</p>
+  </div>
+
+  <div class="grid2">
+    <div class="card">
+      <h2>Making the comparison fair</h2>
+      <ol>
+        <li>Pair each 3DS scan pair with the 3DR scan at its midpoint, within tolerance.</li>
+        <li>Reproject 3DR onto the 3DS grid, since they look from different longitudes.</li>
+        <li>Measure the steady temperature offset between the two sensors on training-period pairs only: 3DR reads <span class="mono">1.91 K</span> colder. Remove it.</li>
+        <li>Score only the test period: <span class="mono">48</span> pairs, never seen in training.</li>
+      </ol>
+    </div>
+    <div class="card">
+      <h2>Result on 48 real 15-minute test pairs</h2>
+      <table>
+        <thead><tr><th>Method</th><th class="n">MAE (K)</th><th class="n">SSIM</th></tr></thead>
+        <tbody>
+          <tr><td>Repeat the last scan</td><td class="n">3.98</td><td class="n">0.768</td></tr>
+          <tr><td>Linear blend</td><td class="n">3.40</td><td class="n">0.814</td></tr>
+          <tr class="best"><td>Antara model (v4)</td><td class="n">3.28</td><td class="n">0.828</td></tr>
+        </tbody>
+      </table>
+      <p class="note">The model beats the blend on 39 of 48 pairs. About 3.3 K of error remains for every method: two satellites 8° apart see cloud tops at different angles (parallax) and are calibrated separately.</p>
+    </div>
+  </div>
+</div>
+</body>
+</html>

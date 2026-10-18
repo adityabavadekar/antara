@@ -611,7 +611,7 @@ def nowcast_regions_data(sensor: str, count: int = 6) -> dict[str, Any]:
 
     watch = (get_params().get("nowcast") or {}).get("watch_regions")
     regions = [r for r in visible_regions(sensor) if not watch or r["id"] in watch]
-    out = []
+    out: list[dict[str, Any]] = []
     for r in regions:
         try:
             out.append(_region_summary(sensor, r, count))

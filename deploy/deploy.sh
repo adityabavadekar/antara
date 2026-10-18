@@ -93,7 +93,9 @@ git checkout -q --detach "$sha"
 
 echo "building API image"
 compose build -q api
-compose up -d --no-deps api prometheus grafana
+# Recreated every time: git replaces the files they bind-mount, so old mounts would go stale.
+compose up -d --no-deps api
+compose up -d --no-deps --force-recreate prometheus grafana
 
 if health; then
   echo "API healthy on ${sha:0:7}"
@@ -115,9 +117,9 @@ if [[ -n "$add_user" ]]; then
   say "Creating account $add_user"
   if [[ -n "${ANTARA_NEW_USER_PASSWORD:-}" ]]; then
     printf '%s\n%s\n' "$ANTARA_NEW_USER_PASSWORD" "$ANTARA_NEW_USER_PASSWORD" |
-      ssh_ "sudo -n docker exec -i antara-api antara user add '$add_user'"
+      ssh_ "sudo -n docker exec -i antara-api uv run --no-dev antara user add '$add_user'"
   else
-    ssh -t -i "$KEY" "$HOST" "sudo -n docker exec -it antara-api antara user add '$add_user'"
+    ssh -t -i "$KEY" "$HOST" "sudo -n docker exec -it antara-api uv run --no-dev antara user add '$add_user'"
   fi
 fi
 
