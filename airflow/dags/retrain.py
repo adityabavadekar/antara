@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 
 import pendulum
-from airflow.sdk import DAG, task
+from airflow.sdk import DAG, get_current_context, task
 from common import CHALLENGER, DEFAULT_ARGS, TRIPLETS, antara, params
 
 with DAG(
@@ -30,6 +30,9 @@ with DAG(
         drift signal cannot loop.
         """
         cfg = params()["retrain"]
+        conf = get_current_context()["dag_run"].conf or {}
+        if conf.get("force"):
+            return {"proceed": True, "reason": str(conf.get("reason") or "manual")}
         state = json.loads(antara("drift-report", "--json").strip().splitlines()[-1])
 
         fired = [t for t in cfg["trigger_on"] if state.get(t)]

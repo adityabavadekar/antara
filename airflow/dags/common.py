@@ -35,7 +35,8 @@ DEFAULT_ARGS: dict[str, Any] = {
 
 def params() -> dict[str, Any]:
     """`params.yaml`. Call it inside a task: the scheduler re-imports DAG files constantly."""
-    return yaml.safe_load((REPO_ROOT / "params.yaml").read_text())
+    path = os.environ.get("ANTARA_PARAMS_PATH") or REPO_ROOT / "params.yaml"
+    return yaml.safe_load(Path(path).read_text())
 
 
 def sensors() -> list[str]:

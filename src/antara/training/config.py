@@ -58,7 +58,7 @@ class TrainConfig:
     image_every: int = 5
     checkpoint_every: int = 10
 
-    cache_dir: Path = Path("/tmp/antara_cache")
+    cache_dir: Path = Path("outputs/cache")
     output_dir: Path = Path("outputs/runs")
     experiment: str = "antara"
     group: str = "adhoc"
@@ -144,5 +144,6 @@ def load_train_config(run_name: str, params: dict[str, Any] | None = None) -> Tr
         loss_weights={k: float(v) for k, v in train["loss"].items()},
         cloud_threshold_k=float(params["evaluate"]["cloud_dice_thresholds_k"][0]),
         output_dir=settings.outputs_root / "runs",
+        cache_dir=settings.outputs_root / "cache",
         experiment=settings.mlflow_experiment,
     )

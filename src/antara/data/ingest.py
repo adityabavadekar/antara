@@ -229,9 +229,10 @@ def read_index(path: Path) -> dict[str, dict[str, str]]:
         return {}
     rows: dict[str, dict[str, str]] = {}
     with path.open(newline="") as f:
-        for n, row in enumerate(csv.DictReader(f), start=2):
+        reader = csv.DictReader(f)
+        for n, row in enumerate(reader, start=2):
             key = row.get("path")
-            if not key or None in row.values() or len(row) != len(INDEX_FIELDS):
+            if not key or None in row or None in row.values():
                 log.warning("%s line %d is malformed, ignoring", path.name, n)
                 continue
             rows[key] = row
@@ -252,6 +253,21 @@ def _row(meta: FrameMeta) -> dict[str, object]:
     return row
 
 
+def _fields(path: Path, rows: list[dict] | None = None) -> list[str]:
+    """The file's columns, extended by any new ones, so published and local rows share a header."""
+    head: list[str] = []
+    if path.exists() and path.stat().st_size:
+        with path.open(newline="") as f:
+            head = next(csv.reader(f), [])
+    extra = {k for r in rows or [] for k in r} | set(INDEX_FIELDS)
+    return head + sorted(extra - set(head), key=lambda k: (k not in INDEX_FIELDS, k))
+
+
+def _fields_on_disk(path: Path) -> list[str]:
+    with path.open(newline="") as f:
+        return next(csv.reader(f), [])
+
+
 def append_index(meta: FrameMeta, path: Path) -> None:
     """Append one row, flushed before returning.
 
@@ -260,8 +276,11 @@ def append_index(meta: FrameMeta, path: Path) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     new = not path.exists() or path.stat().st_size == 0
+    fields = _fields(path)
+    if not new and len(fields) > len(_fields_on_disk(path)):
+        rewrite_index(path, read_index(path))
     with path.open("a", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=INDEX_FIELDS)
+        w = csv.DictWriter(f, fieldnames=fields, restval="", extrasaction="ignore")
         if new:
             w.writeheader()
         w.writerow(_row(meta))
@@ -276,8 +295,9 @@ def rewrite_index(path: Path, rows: dict[str, dict[str, str]]) -> None:
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
+    fields = _fields(path, list(rows.values()))
     with tmp.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=INDEX_FIELDS)
+        w = csv.DictWriter(f, fieldnames=fields, restval="", extrasaction="ignore")
         w.writeheader()
         for key in sorted(rows, key=lambda k: rows[k].get("timestamp", "")):
             w.writerow(rows[key])

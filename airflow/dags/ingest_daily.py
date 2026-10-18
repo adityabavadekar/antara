@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pendulum
 from airflow.sdk import DAG, task
-from common import DEFAULT_ARGS, FRAMES, antara, sensors
+from common import DEFAULT_ARGS, FRAMES, antara, params, sensors
 
 # Archives backfill late, so each run re-covers yesterday. Indexed frames are skipped.
 LOOKBACK_DAYS = 2
@@ -23,7 +23,11 @@ with DAG(
     @task
     def ingest(sensor: str) -> str:
         """One task per sensor, so a MOSDAC outage cannot stop GOES and Himawari."""
-        return antara("sync", "--sensor", sensor, "--days", str(LOOKBACK_DAYS))
+        cfg = params().get("ingest") or {}
+        args = ["sync", "--sensor", sensor, "--days", str(cfg.get("lookback_days", LOOKBACK_DAYS))]
+        if cfg.get("limit_per_sensor"):
+            args += ["--limit", str(cfg["limit_per_sensor"])]
+        return antara(*args)
 
     @task
     def compact(sensor: str) -> str:

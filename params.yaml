@@ -1,6 +1,7 @@
 data:
   sensors: [goes19, himawari9, insat3ds]
   ingest_order: [goes19, himawari9, insat3ds]
+  batch_sensor: insat3ds
   windows:
     - name: premonsoon_convection_n_india
       start: "2026-04-18"

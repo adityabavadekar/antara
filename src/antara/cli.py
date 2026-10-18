@@ -504,13 +504,20 @@ def kaggle_run(
 
 
 @app.command()
-def compact(sensor: str) -> None:
-    """Deduplicate the index and drop rows whose frame is gone."""
+def compact(
+    sensor: str,
+    prune_missing: bool = typer.Option(
+        False, help="Also drop rows whose file is not local; published frames often are not"
+    ),
+) -> None:
+    """Deduplicate the index."""
     from antara.data.ingest import compact_index
 
     s = get_settings()
     frames = s.data_root / "frames" / sensor
-    kept, removed = compact_index(frames / "index.csv", frames_dir=frames)
+    kept, removed = compact_index(
+        frames / "index.csv", frames_dir=frames if prune_missing else None
+    )
     typer.echo(f"{kept} rows kept, {removed} removed")
 
 
@@ -1026,7 +1033,7 @@ def drift_report(json_out: bool = typer.Option(False, "--json")) -> None:
 
 @app.command("interpolate-batch")
 def interpolate_batch(
-    date: str = typer.Option(..., help="UTC day, YYYY-MM-DD"),
+    date: str = typer.Option(..., help="UTC day, YYYY-MM-DD, or 'latest' for the newest local day"),
     alias: str = typer.Option("champion", help="Registry alias of the model"),
     format: str = typer.Option("nc", help="Output format; only nc"),
     sensor: str = typer.Option("insat3ds", help="Sensor to densify"),
@@ -1045,8 +1052,16 @@ def interpolate_batch(
         raise typer.BadParameter("only --format nc is supported")
     params = get_params()
     settings = get_settings()
-    day = date_type.fromisoformat(date)
     index = settings.data_root / "frames" / sensor / "index.csv"
+    if date == "latest":
+        from antara.data.eda import read_index
+
+        rows = read_index(index) if index.is_file() else []
+        if not rows:
+            typer.echo(f"no {sensor} index under {index.parent}", err=True)
+            raise typer.Exit(1)
+        date = max(r["timestamp"] for r in rows).date().isoformat()
+    day = date_type.fromisoformat(date)
     frames = day_frames(
         index,
         day,
