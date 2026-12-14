@@ -45,16 +45,13 @@ export function OverviewTab({ info, mlflow }: { info: ModelInfo; mlflow: string 
           <Unavailable>{info.registry_reason ?? "Not registered"}</Unavailable>
         )}
       </Panel>
-      <Panel title="Serving" id="model-serving">
+      <Panel title="Restored model" id="model-serving">
         {s ? (
           <Rows>
             <Row label="Backend">
               <span className="font-mono text-xs">{s.backend}</span>
             </Row>
             <Row label="Device">{s.device}</Row>
-            <Row label="Baseline latency">
-              <span className="tabular">{s.latency_baseline_ms != null ? `${fmtNum(s.latency_baseline_ms, 1)} ms` : "-"}</span>
-            </Row>
             <Row label="Checkpoint">
               <span className="font-mono text-xs break-all">{s.checkpoint ?? "-"}</span>
             </Row>

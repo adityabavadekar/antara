@@ -10,10 +10,10 @@ import { probe, type CorpusCoverage, type Insights, type ModelInfo, type Monitor
 import { tripletSplitCounts } from "@/lib/model";
 import { listParam, type SearchParams } from "@/lib/url-state";
 
-export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const sp = await searchParams;
+
+export default async function Page() {
+  const sp: SearchParams = {};
   const [coverage, monitoring, info, insights] = await Promise.all([
     probe<CorpusCoverage>("/v1/corpus/coverage"),
     probe<MonitoringStatus>("/v1/monitoring/status"),

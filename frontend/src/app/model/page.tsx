@@ -22,12 +22,12 @@ import { fmtNum } from "@/lib/format";
 import { perSensorScores } from "@/lib/model";
 import { firstParam, type SearchParams } from "@/lib/url-state";
 
-export const dynamic = "force-dynamic";
+
 
 const STAT_ICONS = [Activity, Gauge, Waves, Crosshair];
 
-export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const sp = await searchParams;
+export default async function Page() {
+  const sp: SearchParams = {};
   const [cfg, info, links, xai] = await Promise.all([
     getConfig(),
     probe<ModelInfo>("/v1/model/info"),

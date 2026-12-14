@@ -1,11 +1,12 @@
-import { LoginForm } from "@/app/login/login-form";
-
-export const metadata = { title: "Sign in · Antara" };
-
-export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[]>> }) {
-  const sp = await searchParams;
-  const next = typeof sp.next === "string" && sp.next.startsWith("/") && !sp.next.startsWith("//") ? sp.next : "/";
-  const { ANTARA_DEMO_EMAIL: email, ANTARA_DEMO_PASSWORD: password } = process.env;
-  const demo = email && password ? { email, password } : null;
-  return <LoginForm next={next} expired={sp.expired === "1"} demo={demo} />;
+import Link from "next/link";
+export default function Page() {
+  return (
+    <div className="p-6">
+      <h1 className="text-xl font-semibold">Recorded demo</h1>
+      <p className="my-3">No sign-in required.</p>
+      <Link className="underline" href="/">
+        Open overview
+      </Link>
+    </div>
+  );
 }

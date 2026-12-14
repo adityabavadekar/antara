@@ -1,41 +1,8 @@
-/** Single place the API base URL is resolved, so no route hardcodes it. */
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
+import snapshot from "@/recorded/snapshot.json";
 
-let browserToken: Promise<string | null> | null = null;
-
-/** Server: the session cookie. Browser: the same token, fetched once from the same-origin route. */
-async function bearer(): Promise<Record<string, string>> {
-  let token: string | null = null;
-  if (typeof window === "undefined") {
-    const { cookies } = await import("next/headers");
-    const { SESSION_COOKIE } = await import("@/lib/session");
-    token = (await cookies()).get(SESSION_COOKIE)?.value ?? null;
-  } else {
-    browserToken ??= fetch("/api/auth/token", { cache: "no-store" })
-      .then((r) => (r.ok ? (r.json() as Promise<{ token: string }>) : null))
-      .then((b) => b?.token ?? null)
-      .catch(() => null);
-    token = await browserToken;
-  }
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-export async function authHeaders(extra?: HeadersInit): Promise<Record<string, string>> {
-  return { Accept: "application/json", ...(await bearer()), ...(extra as Record<string, string> | undefined) };
-}
-
-/** A 401 means the session ended (expired, revoked or disabled): back to the sign-in page. */
-export async function signInAgain(): Promise<never> {
-  const next = typeof window === "undefined" ? "" : `?next=${encodeURIComponent(location.pathname + location.search)}`;
-  if (typeof window === "undefined") {
-    const { redirect } = await import("next/navigation");
-    redirect("/login?expired=1");
-  }
-  browserToken = null;
-  if (location.pathname !== "/login") location.assign(`/login${next}${next ? "&" : "?"}expired=1`);
-  return new Promise<never>(() => {});
-}
-
+export const API_BASE = "";
+export async function authHeaders(extra?: HeadersInit) {return {Accept:"application/json", ...extra}}
+export async function signInAgain():Promise<never> {throw new Error("Recorded demo")}
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -173,16 +140,7 @@ export type AppConfig = {
 
 /** Null when the API has no /v1/config (older API) or is unreachable. */
 export async function fetchConfig(): Promise<AppConfig | null> {
-  try {
-    const res = await fetch(`${API_BASE}/v1/config`, {
-      headers: { Accept: "application/json" },
-      next: { revalidate: 300 },
-      signal: AbortSignal.timeout(5_000),
-    });
-    return res.ok ? ((await res.json()) as AppConfig) : null;
-  } catch {
-    return null;
-  }
+  return snapshot["/v1/config"] as unknown as AppConfig;
 }
 
 export type Crop = {
@@ -623,41 +581,9 @@ export type Probe<T> =
   | { state: "error"; message: string };
 
 /** Fetch JSON without throwing; works in server and client components. */
-export async function probe<T>(path: string, init?: RequestInit & { timeoutMs?: number }): Promise<Probe<T>> {
-  const { timeoutMs = 10_000, ...rest } = init ?? {};
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  const outer = rest.signal;
-  if (outer) outer.addEventListener("abort", () => ctl.abort(), { once: true });
-  const headers = await authHeaders(rest.headers);
-  let unauthorized = false;
-  try {
-    const res = await fetch(`${API_BASE}${path}`, {
-      ...rest,
-      signal: ctl.signal,
-      headers,
-      cache: "no-store",
-    });
-    if (res.status === 401) {
-      unauthorized = true;
-      return { state: "error", message: "Signed out" };
-    }
-    if (res.status === 404 || res.status === 405) {
-      return { state: "missing", message: `GET ${path} returned ${res.status}` };
-    }
-    if (!res.ok) return { state: "error", message: `GET ${path} returned ${res.status}` };
-    return { state: "ok", data: (await res.json()) as T };
-  } catch (e) {
-    const aborted = e instanceof DOMException && e.name === "AbortError";
-    return {
-      state: "error",
-      message: aborted ? `GET ${path} timed out after ${timeoutMs / 1000} s` : `API unreachable at ${API_BASE}`,
-    };
-  } finally {
-    clearTimeout(timer);
-    // Outside the try: redirect() works by throwing, which the catch above would swallow.
-    if (unauthorized) await signInAgain();
-  }
+export async function probe<T>(path: string, _init?: RequestInit & { timeoutMs?: number }): Promise<Probe<T>> {
+  if (!Object.hasOwn(snapshot,path)) return {state:"missing",message:"No recording for this view"};
+  return {state:"ok",data:snapshot[path as keyof typeof snapshot] as unknown as T};
 }
 
 /** MLflow UI deep links. `#/runs/<id>` redirects to the run inside its experiment. */

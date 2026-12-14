@@ -15,7 +15,7 @@ export const navGroups: NavGroup[] = [
   {
     title: "Operations",
     items: [
-      { title: "Overview", href: "/", icon: LayoutDashboard, description: "Served model, its accuracy, the data behind it and live health" },
+      { title: "Overview", href: "/", icon: LayoutDashboard, description: "Served model, its accuracy, the data behind it and archived storm activity" },
       {
         title: "Nowcast",
         href: "/nowcast",
@@ -28,7 +28,7 @@ export const navGroups: NavGroup[] = [
   {
     title: "Workspaces",
     items: [
-      { title: "Inference", href: "/inference", icon: Wand2, description: "Synthesize the frame between two observations and check it against the real one" },
+      { title: "Inference", href: "/inference", icon: Wand2, description: "Compare recorded interpolations with observed midpoints" },
       { title: "Timeline", href: "/timeline", icon: Clock, description: "A sequence with model frames inserted between observations" },
     ],
   },

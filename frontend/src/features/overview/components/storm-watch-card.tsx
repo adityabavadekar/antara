@@ -9,7 +9,7 @@ import { Status } from "@/components/layout/status";
 import { kelvinToCelsius } from "@/components/thermal/colormap";
 import { flag } from "@/components/thermal/places";
 import { Badge } from "@/components/ui/badge";
-import { fmtAge, fmtIst, fmtTime } from "@/lib/format";
+import { fmtIst, fmtTime } from "@/lib/format";
 import { fmtLatLon } from "@/lib/geo";
 import { usePoll } from "@/lib/use-poll";
 import { cn } from "@/lib/utils";
@@ -57,7 +57,7 @@ export function StormWatchCard({ sensor = "insat3ds", className }: { sensor?: st
       description={
         data?.latest ? (
           <>
-            Latest scan {fmtTime(data.latest)} · {fmtIst(data.latest)} <span className="text-xs">({fmtAge(data.latest)})</span>
+            Latest scan {fmtTime(data.latest)} · {fmtIst(data.latest)}
           </>
         ) : (
           "Cloud tops cooling fast over each region, from the 15-minute series"
@@ -85,7 +85,7 @@ export function StormWatchCard({ sensor = "insat3ds", className }: { sensor?: st
             {regions.map((r) => (
               <li key={r.id}>
                 <Link
-                  href={`/nowcast?region=${encodeURIComponent(r.id)}`}
+                  href={`/nowcast#${encodeURIComponent(r.id)}`}
                   className={cn(
                     "block rounded-lg border px-3 py-2 text-sm transition-colors hover:bg-muted/50",
                     (r.latest_counts?.warning ?? 0) > 0 && "border-destructive/50 bg-destructive/5",

@@ -1,7 +1,6 @@
 "use client";
 
 import { ArrowDownRight, ArrowUpRight, FileText, Minus } from "lucide-react";
-import Link from "next/link";
 import { useState } from "react";
 
 import { LabeledSelect } from "@/components/layout/labeled-select";
@@ -88,12 +87,7 @@ export function RunBreakdown({
           }}
           options={MATRIX_METRICS.map((m) => ({ value: m, label: title(specs[m]) }))}
         />
-        <Button asChild>
-          <Link href={`/evaluation/report?run=${encodeURIComponent(run.run_id)}`}>
-            <FileText aria-hidden />
-            Export report
-          </Link>
-        </Button>
+        <Button onClick={()=>window.print()}><FileText aria-hidden/>Print results</Button>
         <div className="sm:col-span-3">
           <SensorToggles
             sensors={allSensors}

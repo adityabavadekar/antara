@@ -17,24 +17,18 @@ import {
   SidebarRail,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { apiUrl, type Links } from "@/lib/api";
 import { isActive, navGroups } from "@/lib/nav";
-import { usePoll } from "@/lib/use-poll";
 
 const DEFAULT_REPO = "https://github.com/adityabavadekar/antara";
 
 export function AppSidebar() {
   const pathname = usePathname();
   const { setOpenMobile } = useSidebar();
-  const links = usePoll<Links>("/v1/links", 0);
-  const l = links.result?.state === "ok" ? links.result.data : null;
-  const loaded = links.result !== null;
-
   const tools = [
-    { title: "MLflow", href: l?.mlflow ?? null, icon: FlaskConical },
-    { title: "Grafana", href: l?.grafana ?? null, icon: ChartLine },
-    { title: "API reference", href: apiUrl(l?.api_docs ?? "/docs"), icon: BookOpen },
-    { title: "Source", href: l?.repo ?? DEFAULT_REPO, icon: GitBranch },
+    { title: "MLflow runs", href: "/recordings/mlflow-runs.png", icon: FlaskConical },
+    { title: "Model registry", href: "/recordings/mlflow-registry.png", icon: BookOpen },
+    { title: "Grafana", href: "/recordings/grafana-operations.png", icon: ChartLine },
+    { title: "Source", href: DEFAULT_REPO, icon: GitBranch },
   ];
 
   return (
@@ -84,25 +78,17 @@ export function AppSidebar() {
 
       <SidebarFooter>
         <SidebarGroup className="p-0">
-          <SidebarGroupLabel>Tools</SidebarGroupLabel>
+          <SidebarGroupLabel>Snapshots &amp; source</SidebarGroupLabel>
           <SidebarMenu>
             {tools.map(({ title, href, icon: Icon }) => (
               <SidebarMenuItem key={title}>
-                {href ? (
-                  <SidebarMenuButton asChild size="sm" tooltip={title}>
-                    <a href={href} target="_blank" rel="noreferrer">
-                      <Icon aria-hidden />
-                      <span>{title}</span>
-                      <span className="sr-only"> (opens in a new tab)</span>
-                    </a>
-                  </SidebarMenuButton>
-                ) : (
-                  <SidebarMenuButton size="sm" disabled aria-disabled tooltip={loaded ? `${title}: not set` : title}>
+                <SidebarMenuButton asChild size="sm" tooltip={title}>
+                  <a href={href} target="_blank" rel="noreferrer">
                     <Icon aria-hidden />
                     <span>{title}</span>
-                    {loaded ? <span className="ml-auto text-xs text-muted-foreground">not set</span> : null}
-                  </SidebarMenuButton>
-                )}
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </a>
+                </SidebarMenuButton>
               </SidebarMenuItem>
             ))}
           </SidebarMenu>

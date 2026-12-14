@@ -7,12 +7,12 @@ import { probe, type EvalRun, type EvaluationRuns, type Insights, type Links, ty
 import { getConfig, summaryMetrics } from "@/lib/config";
 import { firstParam, listParam, type SearchParams } from "@/lib/url-state";
 
-export const dynamic = "force-dynamic";
+
 
 const bySsim = (a: EvalRun, b: EvalRun) => (b.test?.ssim_mean ?? -Infinity) - (a.test?.ssim_mean ?? -Infinity);
 
-export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const sp = await searchParams;
+export default async function Page() {
+  const sp: SearchParams = {};
   const [cfg, res, info, links, insights] = await Promise.all([
     getConfig(),
     probe<EvaluationRuns>("/v1/evaluation/runs", { timeoutMs: 15_000 }),
