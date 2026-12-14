@@ -69,6 +69,11 @@ export function Replay({ initial }: { initial: ViewMode }) {
                 <p>{result.model_version}</p>
                 <p>Recorded latency · {result.latency_ms} ms</p>
                 <p className="text-muted-foreground">Predictions and observations from a saved EC2 run.</p>
+                {result.sensor === "insat3ds" ? (
+                  <p>Data Source MOSDAC/SAC/ISRO. <a className="underline" href="https://mosdac.gov.in">https://mosdac.gov.in</a></p>
+                ) : result.sensor === "goes19" ? (
+                  <a className="underline" href="https://registry.opendata.aws/noaa-goes/">GOES-19 imagery from NOAA</a>
+                ) : null}
               </div>
             </>
           ) : null,

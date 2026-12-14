@@ -61,6 +61,10 @@ export default async function Page() {
         </dl>
         <StormWatchCard />
         <OverviewPlots info={model} coverage={coverage.state === "ok" ? coverage.data : null} />
+        <footer className="space-y-1 border-t pt-4 text-sm text-muted-foreground">
+          <p>INSAT-3DS and INSAT-3DR · Data Source MOSDAC/SAC/ISRO. <a className="underline" href="https://mosdac.gov.in">https://mosdac.gov.in</a></p>
+          <p>GOES-19 · <a className="underline" href="https://registry.opendata.aws/noaa-goes/">NOAA</a> · Himawari-9 · <a className="underline" href="https://registry.opendata.aws/noaa-himawari/">JMA via NOAA</a></p>
+        </footer>
       </div>
     </>
   );
