@@ -47,7 +47,8 @@ so its latency reflects the local machine. See [Models](#models) for test-set sc
 | INSAT-3DS | 30 min | Interpolation target |
 | INSAT-3DR | 30 min, offset by 15 min | Midpoint validation only |
 
-The [dataset](docs/DATASET_SOURCES.md) contains 1,327 scans from 2–10 September 2026.
+The [dataset](docs/DATASET_SOURCES.md#data-credits) contains 1,327 scans from NOAA, JMA and
+[MOSDAC/SAC/ISRO](https://mosdac.gov.in) collected on 2–10 September 2026.
 
 ## Models
 

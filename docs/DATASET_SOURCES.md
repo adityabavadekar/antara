@@ -2,16 +2,28 @@
 
 Access paths and calibration per sensor. Parameters in `params.yaml` under `data:`;
 constants in `src/antara/config.py`. Windows and preprocessing are our own; every figure
-below is measured. Corpus size `TBD`.
+below is measured.
 
 | Sensor | Band | λ | Cadence | Nadir | Role |
 |---|---|---|---|---|---|
 | GOES-19 ABI | C13 | 10.35 µm | 10 min | 2 km | Supervision, no credentials |
 | Himawari-9 AHI | B13 | 10.4 µm | 10 min | 2 km | Supervision, no credentials |
 | INSAT-3DS | TIR1 | 10.8 µm | 30 min | 4 km | Operational target |
+| INSAT-3DR | TIR1 | 10.8 µm | 30 min | 4 km | Midpoint validation only |
 
 Supervision is free from the 10-min sensors: feed the outer two of three consecutive
 frames, supervise against the middle.
+
+## Data credits
+
+- GOES-19 imagery comes from [NOAA via AWS Open Data](https://registry.opendata.aws/noaa-goes/).
+- Himawari-9 imagery comes from the [Japan Meteorological Agency via NOAA on AWS](https://registry.opendata.aws/noaa-himawari/).
+- INSAT-3DS and INSAT-3DR observations use the Level 1B full-disk products
+  `3SIMG_L1B_STD` and `3RIMG_L1B_STD`. Data Source MOSDAC/SAC/ISRO. https://mosdac.gov.in
+
+See the [MOSDAC data guidelines](https://www.mosdac.gov.in/look/DOCS/mosdac-data-guidelines_english.pdf)
+for citation requirements and the distinction between downloaded and value-added products.
+Use the associated product DOI when citing MOSDAC data.
 
 ## GOES-19
 
@@ -50,9 +62,9 @@ frames, supervise against the middle.
   (measured 2026-06-15)
 - **Read** decompress each `.bz2`, then `satpy.Scene(reader="ahi_hsd", filenames=[...])`.
   Satpy handles reassembly and calibration; output is already Kelvin
-- **Licence** free with attribution to JAXA, in the model card and report
+- **Attribution** Credit JMA for the Himawari-9 observations and cite the AWS registry entry.
 
-## INSAT-3DS
+## INSAT-3DS and INSAT-3DR
 
 [MOSDAC](https://www.mosdac.gov.in/) · [catalog](https://www.mosdac.gov.in/catalog/satellite.php) · official client [`mdapi.zip`](https://www.mosdac.gov.in/software/mdapi.zip)
 

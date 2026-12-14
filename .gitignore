@@ -10,6 +10,7 @@ venv/
 
 # Env / secrets
 .env
+*.env
 .env.*
 !.env.example
 
