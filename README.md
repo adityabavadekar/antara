@@ -1,206 +1,180 @@
 # Antara
 
+[**Live demo**](https://antara-umber.vercel.app) · [Try interpolation](https://antara-umber.vercel.app/inference) · [Screenshots](#screenshots) · [Quickstart](#quickstart)
+
 Temporal densification of geostationary thermal-infrared satellite imagery. Takes frames at
 T₀ and T₂ and synthesizes T₁, raising effective temporal resolution from 30 to 15 to 7.5 minutes.
+
+![Antara thermal-infrared frame synthesis: T0 and T2 into T1](docs/cover.png)
 
 The deliverable is the production lifecycle around the model: versioned data, tracked experiments,
 a gated registry, an orchestrated pipeline, a containerized API, monitoring, and governance.
 
-## Setup
+The demo replays seven recorded INSAT-3DS and GOES-19 scenes from EC2. Open **Inference**
+and select **Swipe** to compare a prediction with the observed midpoint. No sign-in is required.
 
-Three tools: **uv** (Python and dependencies), **Task** (the task runner), **pnpm** (frontend
-only). uv installs its own Python, so Python is not a prerequisite.
+The [demo branch](https://github.com/adityabavadekar/antara/tree/demo) serves recorded
+results and historical storm warnings. MLflow and Grafana open as screenshots.
+For uploads and new predictions, [run Antara locally](#quickstart).
 
-### 1. Install the tools
+## Screenshots
 
-Linux:
+On 10 September 2026, INSAT-3DS observed Central India at 04:30, 05:00, and 05:30 UTC.
+Antara used the first and last frames to reconstruct the 05:00 image. On this 512 × 512 crop,
+the champion model scored **0.860 SSIM** against the observed midpoint, compared with
+**0.758** for a linear blend.
+
+![Interpolation workspace showing the reconstructed thermal image and all eight metrics against the linear blend](docs/screenshots/antara-interpolation.png)
+
+| Antara overview | Grafana operations |
+|---|---|
+| [![Served model, storm warnings, and accuracy by gap](docs/screenshots/antara-dashboard.png)](docs/screenshots/antara-dashboard.png) | [![Regional storm warnings and model metrics on 30 November 2026](docs/screenshots/grafana-operations.png)](docs/screenshots/grafana-operations.png) |
+| **MLflow training runs** | **MLflow model registry** |
+| [![Experiment runs and their input datasets](docs/screenshots/mlflow-runs.png)](docs/screenshots/mlflow-runs.png) | [![Champion and challenger versions of antara-interpolator](docs/screenshots/mlflow-registry.png)](docs/screenshots/mlflow-registry.png) |
+
+These screenshots use data restored from the EC2 deployment. The interpolation ran locally,
+so its latency reflects the local machine. See [Models](#models) for test-set scores.
+
+## Architecture
+
+![Antara MLOps architecture](docs/architecture.png)
+
+## Data sources
+
+| Sensor | Cadence | Role |
+|---|---|---|
+| GOES-19 and Himawari-9 | 10 min | Training |
+| INSAT-3DS | 30 min | Interpolation target |
+| INSAT-3DR | 30 min, offset by 15 min | Midpoint validation only |
+
+The [dataset](docs/DATASET_SOURCES.md) contains 1,327 scans from 2–10 September 2026.
+
+## Models
+
+All models take two brightness-temperature frames (180–330 K), a target time position, and the
+gap length in minutes, scored on the same 445-triplet test split ([full runs](docs/MLOPS.md#key-runs-and-comparison)).
+
+| Model | Architecture | Test SSIM ↑ | MAE ↓ | Role |
+|---|---|---|---|---|
+| Linear blend | `(T₀ + T₂) / 2` | 0.812 | 2.53 K | Baseline |
+| FlowGapNet | 3-level optical flow + occlusion warp | 0.899 | 1.77 K | From-scratch flow (`a1_pyramid`) |
+| GapUNet | U-Net residual over time-weighted blend | 0.910 | 1.67 K | `v3` (`v1` `@champion`: 0.883 / 1.94 K) |
+| RIFENet | RIFE v4.26 fine-tuned on single-band TIR | **0.917** | **1.58 K** | `v4` `@challenger` (3.28 K on 15-min 3DR) |
+
+## Quickstart
+
+Run these commands from the repository root. You'll need **uv**, **Task**, **Node.js**
+and **pnpm**. `task setup` installs both Python and frontend dependencies.
+
+<details>
+<summary>Install the tools on Linux, macOS or Windows</summary>
+
+On Linux with Node.js, npm and Snap installed, run
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 sudo snap install task --classic
-sudo npm install -g pnpm
+npm install -g pnpm@11.15.1
 ```
 
-macOS:
+On macOS with Homebrew, run
 
 ```bash
-brew install uv go-task pnpm
+brew install uv go-task node pnpm
 ```
 
-Windows, in PowerShell:
+On Windows, run these commands in PowerShell
 
 ```powershell
-irm https://astral.sh/uv/install.ps1 | iex
+winget install --id astral-sh.uv -e
 winget install --id Task.Task -e
+winget install --id OpenJS.NodeJS.LTS -e
 winget install --id pnpm.pnpm -e
 ```
 
-Open a new terminal afterwards, so the new commands are on your PATH.
+Open a new terminal after installation.
 
-### 2. Install the project
+</details>
+
+### 1. Install dependencies
 
 ```bash
 task setup
-cp .env.example .env
 ```
 
-### 3. Check it works
+To verify the installation, run `task check` **before enabling sign-in**. It checks
+linting, Python and frontend types, and unit tests. Some API tests expect anonymous access.
+
+### 2. Enable local sign-in
+
+If unset, add the generated line to `.env` in the project root.
 
 ```bash
-task check
+uv run python -c "import secrets; print('ANTARA_JWT_SECRET=' + secrets.token_urlsafe(48))"
 ```
 
-This should end with `passed`. If it does, everything below will work.
-
-Task ships a POSIX shell interpreter, so tasks work on Windows without WSL. Airflow is the
-exception and needs WSL, see [Orchestration](#orchestration).
-
-### 4. Find your way around
+Create an account with a password of at least 12 characters.
 
 ```bash
-task --list                      # every task, with descriptions
-uv run antara --help             # every command
-uv run antara config             # where data will be written
+uv run antara user add demo@example.com
 ```
 
-**Commands start with `uv run`.** `task setup` puts `antara` inside `.venv/`, and `uv run` finds it
-there, so nothing is installed globally and there is no virtualenv to activate. Plain `antara` will
-say "command not found"; that is expected.
+### 3. Start the API and web app
 
-Nothing in `.env` is needed to start. `MOSDAC_*` unlocks INSAT; without it GOES and Himawari still
-run. `MLFLOW_TRACKING_URI` matters once training begins. Kaggle uses its own credentials, not
-`.env`.
-
-## Data pipeline
-
-`antara sync` is the whole loop: list, fetch, calibrate, index, prune, report. Indexed frames are
-skipped, so a killed run resumes and a re-run costs only the listing.
+Start the API.
 
 ```bash
-uv run antara config             # resolved environment and paths
-uv run antara sync --window cyclone_ditwah_bob --limit 6
-uv run antara eda                # coverage, gaps, triplet yield, plots
-uv run antara publish            # to a per-sensor Kaggle Dataset
+task serve
 ```
 
-Windows, cadences, concurrency and storage limits live in `params.yaml`. `ingest.min_free_gb` and
-`ingest.max_stored_gb` stop a run on a granule boundary rather than filling the disk; keep the
-ceiling reachable on the smallest host you use, or the floor trips first and an unattended run
-fails instead of stopping cleanly.
-
-## Kaggle
-
-Bulk ingestion runs there: 20 GB of working space, and `/kaggle/working` is wiped at session end,
-so publishing is what makes a run durable.
-
-**It publishes under your own account, not anyone else's.** Nothing is hardcoded.
-
-### 1. Get a token
-
-Sign in at kaggle.com → Settings → API → **Create New Token**. It downloads `kaggle.json`.
-
-### 2. Put it where the CLI looks
-
-`~/.kaggle/kaggle.json`, or `%USERPROFILE%\.kaggle\kaggle.json` on Windows.
-
-### 3. Install the CLI and confirm who you are
+Check [API health](http://127.0.0.1:8000/health), then start the frontend while the API is running.
 
 ```bash
-task setup-orchestrate
-task kaggle-check                # prints the account you are logged in as
+task fe-dev
 ```
 
-### 4. Run it
+Open [localhost:3000](http://localhost:3000) and sign in with `demo@example.com` and
+your password. You should land on **Overview**.
 
-```bash
-task kaggle-sync                 # publishes the source, pushes the kernel
-task kaggle-run                  # runs it, waits, verifies the dataset landed
-```
+A fresh checkout has no satellite frames, trained weights or MLflow history. The API
+falls back to a baseline without a checkpoint. See [Commands](#commands) to ingest
+frames and [the MLOps guide](docs/MLOPS.md) for training and model registration.
 
-You end up owning `<you>/antara-source` and `<you>/antara-<sensor>-frames`. The owner is
-`publish.owner` in `params.yaml`, else `KAGGLE_USERNAME`, else whoever `task kaggle-check` reports.
+<details>
+<summary>Troubleshooting local setup</summary>
 
-Kernels themselves need no credentials, since a kernel's Kaggle CLI is already authorized. For INSAT,
-add `MOSDAC_USERNAME` and `MOSDAC_PASSWORD` under Add-ons → Secrets on the notebook.
+| Symptom | What to check |
+|---|---|
+| API tests return HTTP 401 after enabling sign-in | On Linux or macOS, run `env ANTARA_JWT_SECRET= task check`. This leaves your `.env` and running API unchanged. |
+| `antara: command not found` | Run `uv run antara --help` from the repository root. |
+| Sign-in reports that auth is disabled | Set `ANTARA_JWT_SECRET` in the root `.env` and restart `task serve`. |
+| API unreachable | Check [health](http://127.0.0.1:8000/health). If you changed the API port, update `NEXT_PUBLIC_API_BASE_URL` in `frontend/.env.local` and restart `task fe-dev`. |
+| Monitoring panels are empty | The two local servers do not start MLflow or Prometheus. See [the MLOps guide](docs/MLOPS.md). |
 
-## Orchestration
+</details>
 
-Airflow is a separate install, since nothing in `src/antara/` imports it.
+## Commands
 
-```bash
-task setup-orchestrate
-task airflow-up                  # scheduler, dag-processor, web UI on :8080
-task airflow-down
-```
+| Area | Command | Purpose |
+|---|---|---|
+| Discovery | `task --list` | List all workspace tasks |
+| | `uv run antara --help` | List all CLI subcommands |
+| Data | `uv run antara sync --window cyclone_ditwah_bob --limit 6` | Ingest, calibrate, and index frames |
+| | `uv run antara eda` | Coverage, gap, and triplet-yield plots |
+| | `uv run antara publish` | Publish frames to Kaggle Datasets |
+| Kaggle | `task setup-orchestrate` | Install Airflow and Kaggle CLI |
+| | `task kaggle-sync` | Publish source and push kernel |
+| | `task kaggle-run` | Run remote ingest and verify output |
+| Airflow | `task airflow-up` | Start scheduler and UI on :8080 (WSL on Windows) |
+| | `task airflow-down` | Stop Airflow services |
+| Auth | `uv run antara user add <email>` | Create API user when JWT auth is enabled |
 
-**On Windows, run this under WSL.** Airflow has no Windows build. The DAGs still lint and pass
-their tests natively, and `task kaggle-run` does the ingest on Kaggle, so WSL is only needed to
-drive a scheduler.
-
-Seven DAGs, each a thin wrapper over an `antara` CLI command. See
-[`airflow/dags/README.md`](airflow/dags/README.md). They start paused.
-
-## API and frontend
-
-```bash
-task serve                       # http://127.0.0.1:8000, /health and /docs
-task fe-dev                      # http://localhost:3000
-```
-
-Point the frontend at the API with `frontend/.env.local`:
-
-```
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8000
-```
-
-`PORT=8123 task serve` if 8000 is taken.
-
-### Sign-in
-
-With `ANTARA_JWT_SECRET` set, every API route except `/health` and `/v1/config` needs a token, and
-the frontend redirects to `/login`. There is no sign-up; accounts are managed from the CLI (inside
-the API container in production: `docker exec -it antara-api antara user add <email>`).
-
-```bash
-antara user add analyst@example.org     # prompts for a password, 12+ characters
-antara user passwd | disable | enable | revoke <email>
-antara user list
-```
-
-Tokens are HS256 JWTs valid for 8 hours. `revoke`, `passwd` and `disable` end existing sessions.
+See [`.env.example`](.env.example) for environment variables and [`params.yaml`](params.yaml) for pipeline configuration.
 
 ## Documents
 
 | Document | Contents |
 |---|---|
-| [`docs/rules-and-decisions.md`](docs/rules-and-decisions.md) | Syllabus mapping · decisions · milestones |
-| [`docs/proposal.md`](docs/proposal.md) | Problem, data, approach, stack, architecture, deployment |
-| [`docs/design.md`](docs/design.md) | Repo structure, models, frontend spec, responsible AI |
-| [`docs/frontend-features.md`](docs/frontend-features.md) | Frontend features, mechanics, accessibility |
+| [`docs/MLOPS.md`](docs/MLOPS.md) | End-to-end MLOps lifecycle, deployment, metrics, CI/CD, serving, monitoring |
 | [`docs/DATASET_SOURCES.md`](docs/DATASET_SOURCES.md) | Per-sensor access, calibration, licence, windows, storage |
-
-## If something breaks
-
-| Message | Fix |
-|---|---|
-| `antara: command not found` | prefix it with `uv run` |
-| `task: command not found` | install Task, see Setup |
-| `pnpm is missing` | `npm install -g pnpm` |
-| `N GB free, below the … floor` | free disk, or lower `ingest.min_free_gb` |
-| `no Kaggle account` | `task kaggle-check`, then see Kaggle |
-| `MOSDAC_USERNAME/... not set` | expected without credentials; INSAT is skipped |
-
-## Status
-
-| Part | State |
-|---|---|
-| Data pipeline | Three sensors ingest, append-only resumable index, window-aware EDA, versioned Kaggle datasets |
-| Training | `antara train`: GapUNet and a flow-based pyramid (`a1_pyramid`), chronological splits, per sensor x gap metrics against the linear blend, all tracked in MLflow |
-| Registry | `antara-interpolator` with `champion` / `challenger` aliases; `compare --gate` is the CI model gate |
-| Serving | FastAPI on EC2 behind nginx: indexed and upload interpolation, timeline, NetCDF/GIF export, drift, model card; Redis cache; Prometheus + Grafana |
-| Frontend | Next.js on Vercel, all display constants from `/v1/config` |
-| Orchestration | Seven Airflow DAGs over the CLI; not deployed, run locally with `task airflow-up` |
-| Pipeline | `dvc.yaml`: validate → features → train → evaluate, `dvc repro` |
-| Alerts | Prometheus rules in `docker/prometheus/alerts.yml` (API down, 5xx rate, latency, invalid pixels) |
-
-Not built: shadow SSIM on the high-cadence sensors, the a2/a3 architectures.
+| [`airflow/dags/README.md`](airflow/dags/README.md) | Seven Airflow DAGs wrapping the CLI |

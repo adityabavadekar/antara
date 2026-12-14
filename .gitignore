@@ -59,10 +59,6 @@ airflow.cfg
 .vscode/
 *.swp
 
-# Pulled reference copy of the ChronoTIR frontend lives in ~/chronotir-reference,
-# outside this repo by design (rules-and-decisions.md section 1). Guard against a stray copy.
-chronotir-reference/
-chronotir-backend/
 backups/
 
 .vercel
