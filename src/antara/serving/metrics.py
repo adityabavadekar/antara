@@ -112,6 +112,44 @@ class _CorpusCollector:
         yield newest
 
 
+class _DriftCollector:
+    """Live drift of served predictions against the training reference, per sensor."""
+
+    def collect(self):
+        from antara.serving import routes_ops
+
+        detected = GaugeMetricFamily(
+            "antara_drift_detected",
+            "1 when served predictions drift from training",
+            labels=["sensor"],
+        )
+        stat = GaugeMetricFamily(
+            "antara_drift_statistic", "Drift test statistic (|z|)", labels=["sensor", "test"]
+        )
+        threshold = GaugeMetricFamily(
+            "antara_drift_threshold", "Drift test threshold", labels=["sensor", "test"]
+        )
+        served = GaugeMetricFamily(
+            "antara_drift_window_predictions",
+            "Served predictions in the drift window",
+            labels=["sensor"],
+        )
+        for sensor in routes_ops._sensors():
+            try:
+                status, tests = routes_ops._sensor_status(sensor)
+            except Exception as err:
+                log.debug("drift metrics for %s: %s", sensor, err)
+                continue
+            served.add_metric([sensor], status["requests"])
+            if not tests:
+                continue
+            detected.add_metric([sensor], int(any(t.drifted for t in tests)))
+            for t in tests:
+                stat.add_metric([sensor, t.name], abs(t.statistic))
+                threshold.add_metric([sensor, t.name], t.threshold)
+        yield from (detected, stat, threshold, served)
+
+
 _registered = False
 
 
@@ -119,4 +157,5 @@ def register_collectors() -> None:
     global _registered
     if not _registered:
         REGISTRY.register(_CorpusCollector())
+        REGISTRY.register(_DriftCollector())
         _registered = True

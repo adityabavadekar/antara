@@ -276,6 +276,21 @@ def test_monitoring_status_live_drift(client: TestClient) -> None:
     assert "2 new frames" in retrain["reason"]
 
 
+def test_live_drift_is_exported_to_prometheus(client: TestClient) -> None:
+    from prometheus_client import CollectorRegistry, generate_latest
+
+    from antara.serving.metrics import _DriftCollector
+
+    for _ in range(3):
+        telemetry.record_inference("insat3ds", np.full(SHAPE, 230.0, np.float32))
+    reg = CollectorRegistry()
+    reg.register(_DriftCollector())
+    text = generate_latest(reg).decode()
+    assert 'antara_drift_detected{sensor="insat3ds"} 1.0' in text
+    assert 'antara_drift_window_predictions{sensor="insat3ds"} 3.0' in text
+    assert 'antara_drift_statistic{sensor="insat3ds",test="bt_mean_z"}' in text
+
+
 def _b64(a: np.ndarray) -> str:
     return base64.b64encode(np.ascontiguousarray(a, dtype="<f4").tobytes()).decode()
 

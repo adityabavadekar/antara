@@ -60,3 +60,10 @@ groups:
         labels: {severity: info}
         annotations:
           summary: "Challenger v{{ $labels.challenger }} passes the promotion gate against v{{ $labels.champion }}; awaiting review."
+
+      - alert: DataDrift
+        expr: antara_drift_detected == 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Served {{ $labels.sensor }} predictions have drifted from the training data."

@@ -325,7 +325,7 @@ Everywhere: page info dialog, API status, served version, drift badge, light/dar
 | Type | Metrics |
 |---|---|
 | Counter | `http_requests_total`, `antara_logins_total`, `antara_cache_requests_total`, `invalid_bt_pixel_count_total` |
-| Gauge | `antara_nowcast_cells`, `antara_nowcast_active_warnings`, `antara_nowcast_coldest_top_kelvin`, `antara_model_info`, `antara_model_test_metric`, `antara_promotion_gate_passed`, `antara_frames_indexed`, `antara_latest_scan_timestamp_seconds` |
+| Gauge | `antara_drift_detected`, `antara_drift_statistic`, `antara_nowcast_cells`, `antara_nowcast_active_warnings`, `antara_nowcast_coldest_top_kelvin`, `antara_model_info`, `antara_model_test_metric`, `antara_promotion_gate_passed`, `antara_frames_indexed`, `antara_latest_scan_timestamp_seconds` |
 | Histogram | `inference_latency_seconds`, `http_request_duration_seconds` |
 | Summary | `antara_nowcast_compute_seconds`, `http_response_size_bytes` |
 
@@ -339,6 +339,7 @@ Everywhere: page info dialog, API status, served version, drift badge, light/dar
 | `StormWarningActive` | a region has warning cells in the latest scan |
 | `StaleScans` | the newest scan of a sensor is over 3 h old |
 | `ChallengerReady` | the challenger passes the promotion gate |
+| `DataDrift` | a sensor's served predictions drift from the training data for 10 min |
 
 **Grafana** (https://grafana-antara.adixb.me, `docker/grafana/`): datasource and dashboards are
 provisioned from files and read-only, so the repo is the source of truth.
@@ -348,7 +349,8 @@ provisioned from files and read-only, so the repo is the source of truth.
 - **Antara Operations:** storm watch (active warnings, warnings per region, coldest top, scan
   age), served model (version, test SSIM and MAE, promotion gate, latency p50/p95, latency
   heatmap, frames per minute), data feed (scan age and count per sensor, invalid pixels, cache,
-  response size), access (sign-ins by result, firing alerts).
+  response size), access (sign-ins by result, firing alerts), drift (sensors drifting, |z| per
+  sensor and test against the threshold of 3, drift over time).
 
 ## Drift
 
@@ -357,8 +359,10 @@ provisioned from files and read-only, so the repo is the source of truth.
 | `antara drift-report` (retrain gate) | Scans since the last training run against earlier scans, on per-scan mean BT and cold-cloud fraction | z-test (\|z\| > 3), KS on mean BT |
 | API (`/v1/drift/check`, monitoring) | Each request's BT statistics against the corpus reference | z-tests; KS (p < 0.01) and PSI (> 0.2) on BT histograms |
 
-INSAT space pixels (180 K off the disk) are removed first so they cannot fake a shift. Results
-appear in the web app's drift badge, `/v1/monitoring/status` and Grafana. Live scoring against the
+INSAT space pixels (180 K off the disk) are removed first so they cannot fake a shift. Live drift
+is exported to Prometheus at every scrape (`antara_drift_detected`, `antara_drift_statistic`),
+shown in Grafana's Drift row and alerted by `DataDrift`; it also appears in the web app's drift
+badge and `/v1/monitoring/status`. Live scoring against the
 next real GOES or Himawari scan ("shadow SSIM") is designed into the retrain decision but not built.
 
 ## Airflow lifecycle
